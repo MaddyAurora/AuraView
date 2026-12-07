@@ -108,6 +108,9 @@
     }
   });
   const observer = new MutationObserver((records) => {
+    // Player and skip controls can appear after the initial native rules reply.
+    // React to those changes without waiting for a cosmetic-rules round trip.
+    if (youtube && active && !siteTimer) siteTimer = setTimeout(updateSiteDom, 0);
     for (const record of records) {
       if (record.type === 'attributes') scan(record.target);
       else for (const node of record.addedNodes) scan(node);

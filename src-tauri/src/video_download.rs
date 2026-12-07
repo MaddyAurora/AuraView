@@ -1439,7 +1439,8 @@ fn convert_mp4(tools: &Path, input: &Path, work: &Path, task: &Task) -> Result<P
     let had_audio = probe_video(tools, input, task)?;
     let output = work.join("converted-video.mp4");
     run_tool(&tools.join("ffmpeg.exe"), &[
-        "-nostdin".into(), "-y".into(), "-i".into(), input.to_string_lossy().into_owned(),
+        "-nostdin".into(), "-progress".into(), "pipe:1".into(), "-nostats".into(),
+        "-y".into(), "-i".into(), input.to_string_lossy().into_owned(),
         "-map".into(), "0:v:0".into(), "-map".into(), "0:a:0?".into(),
         "-c:v".into(), "libx264".into(), "-pix_fmt".into(), "yuv420p".into(),
         "-c:a".into(), "aac".into(), "-movflags".into(), "+faststart".into(),
@@ -1459,7 +1460,8 @@ fn convert_mp3(tools: &Path, input: &Path, work: &Path, task: &Task) -> Result<P
     } else {
         let output = work.join("converted-audio.mp3");
         run_tool(&tools.join("ffmpeg.exe"), &[
-            "-nostdin".into(), "-y".into(), "-i".into(), input.to_string_lossy().into_owned(),
+            "-nostdin".into(), "-progress".into(), "pipe:1".into(), "-nostats".into(),
+            "-y".into(), "-i".into(), input.to_string_lossy().into_owned(),
             "-map".into(), "0:a:0".into(), "-vn".into(), "-c:a".into(), "libmp3lame".into(),
             "-q:a".into(), "2".into(), "-f".into(), "mp3".into(), output.to_string_lossy().into_owned(),
         ], task, |_| {})?;
@@ -1884,6 +1886,22 @@ mod tests {
             selection: Mutex::new(Selection::default()),
             selection_changed: Condvar::new(),
         })
+    }
+    #[test]
+    fn ffmpeg_progress_keeps_long_conversion_alive() {
+        let ffmpeg = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/download-tools/ffmpeg.exe");
+        if !ffmpeg.exists() { return; }
+        let mut updates = 0;
+        run_tool_with_timeout(&ffmpeg, &[
+            "-nostdin".into(), "-progress".into(), "pipe:1".into(), "-nostats".into(),
+            "-stats_period".into(), "0.2".into(), "-re".into(), "-f".into(), "lavfi".into(),
+            "-i".into(), "testsrc=duration=3:size=64x64:rate=10".into(),
+            "-f".into(), "null".into(), "-".into(),
+        ], &task(), 1, |line| {
+            if line == "progress=continue" { updates += 1; }
+        }).unwrap();
+        assert!(updates >= 2, "expected periodic conversion progress");
     }
     #[test]
     fn resolution_choices_exclude_audio_drm_and_storyboards_and_keep_selected_audio() {
