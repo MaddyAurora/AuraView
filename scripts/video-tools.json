@@ -10,8 +10,8 @@
     "sha256": "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"
   },
   "ffmpeg": {
-    "version": "N-128970-g11337618b2",
-    "url": "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-11-16-23-35/ffmpeg-N-128970-g11337618b2-win64-gpl-shared.zip",
-    "sha256": "2a2b96289f2708b2c87294aa5b25efd72ad0c66b1660f858b144dda5ea278d15"
+    "version": "N-130073-g2a475454f8",
+    "url": "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-16-07-14/ffmpeg-N-130073-g2a475454f8-win64-gpl-shared.zip",
+    "sha256": "ac884c7eaa991ca95cea09adec7365906dc1bd5e9be4de3b5d3e991e6fd5130c"
   }
 }
