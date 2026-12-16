@@ -39,8 +39,8 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({ downloadsAnchor, i
       <button onClick={onToggleBookmarks} className={`flex items-center justify-center px-2 py-1.5 rounded-md transition-colors border ${showBookmarks ? 'bg-amber-950/80 text-amber-300 border-amber-700/60' : 'bg-[var(--av-0f141b)] text-gray-400 border-[var(--av-202e3b)] hover:text-gray-200 hover:bg-[var(--av-1a232f)]'}`} title="Bookmarks" aria-label="Bookmarks" aria-pressed={showBookmarks}>
         <Bookmark className="w-3.5 h-3.5" />
       </button>
-      <button onClick={onToggleAiDock} className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors border ${showAiDock ? 'bg-purple-950/80 text-purple-300 border-purple-700/60' : 'bg-[var(--av-0f141b)] text-gray-400 border-[var(--av-202e3b)] hover:text-gray-200 hover:bg-[var(--av-1a232f)]'}`} title="Toggle Local Hub" aria-pressed={showAiDock}>
-        <Layers className="w-3.5 h-3.5 text-purple-400" /><span>Local Hub</span>
+      <button onClick={onToggleAiDock} className={`flex items-center justify-center px-2 py-1.5 rounded-md transition-colors border ${showAiDock ? 'bg-purple-950/80 text-purple-300 border-purple-700/60' : 'bg-[var(--av-0f141b)] text-gray-400 border-[var(--av-202e3b)] hover:text-gray-200 hover:bg-[var(--av-1a232f)]'}`} title="Toggle Local Hub" aria-label="Local Hub" aria-pressed={showAiDock}>
+        <Layers className="w-3.5 h-3.5 text-purple-400" />
       </button>
       <button onClick={onToggleSplit} className={`flex items-center justify-center px-2 py-1.5 rounded-md transition-colors border ${isSplitActive ? 'bg-cyan-950/80 text-cyan-300 border-cyan-700/60' : 'bg-[var(--av-0f141b)] text-gray-400 border-[var(--av-202e3b)] hover:text-gray-200 hover:bg-[var(--av-1a232f)]'}`} title={isSplitActive ? 'Close split view (Ctrl+\\)' : 'Split view (Ctrl+\\)'} aria-label={isSplitActive ? 'Close split view' : 'Split view'} aria-pressed={isSplitActive}>
         <Columns className="w-3.5 h-3.5 text-cyan-400" />

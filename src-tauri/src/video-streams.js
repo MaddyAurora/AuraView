@@ -28,6 +28,12 @@
           try { const url = http(new URL(reference, record.url).href); if (url && record.children.size < 1024) record.children.add(url); } catch { /* malformed playlist URL */ }
         }
       }
+    } else if (/<MPD[\s>]/i.test(text)) {
+      for (const match of text.matchAll(/<BaseURL(?:\s[^>]*)?>([^<\r\n]+)<\/BaseURL>/gi)) {
+        const reference = match[1].trim();
+        if (!reference) continue;
+        try { const url = http(new URL(reference, record.url).href); if (url && record.children.size < 1024) record.children.add(url); } catch { /* malformed manifest URL */ }
+      }
     }
   }
   function bytes(value) {
@@ -106,6 +112,10 @@
         const bsky = /^\/(?:watch|hls)\/([^/]+)\/([^/]+)(?:\/|$)/.exec(u.pathname);
         if (bsky) return `bsky:${decodeURIComponent(bsky[1])}/${bsky[2]}`;
       }
+      if (u.hostname === 'v.redd.it' && u.protocol === 'https:') {
+        const reddit = /^\/((?:[a-z0-9]+|link\/[a-z0-9]+\/asset\/[a-z0-9]+))(?:\/|$)/i.exec(u.pathname);
+        if (reddit) return `reddit:${reddit[1]}`;
+      }
     } catch { /* not an absolute media URL */ }
   }
   function reaches(record, url, seen = new Set()) {
@@ -125,15 +135,25 @@
     if (u.hostname.endsWith('.googlevideo.com') && !(u.searchParams.get('sparams') || '').split(',').includes('range')) u.searchParams.delete('range');
     return /\.(mp4|webm|m4a|mov)$/i.test(u.pathname) || /\/videoplayback$/.test(u.pathname) ? u.href : '';
   }
-  function hints(video, { singlePlayer = false, boundOnly = false } = {}) {
+  function redditManifestFor(redditFamily) {
+    const matching = [...resources.values()].filter(r => r.kind === 'manifest' && family(r.url) === redditFamily);
+    const preferred = matching.filter(r => /\/(?:HLSPlaylist\.m3u8|DASHPlaylist\.mpd)(?:[?#]|$)/i.test(r.url));
+    const playlist = preferred.find(r => /\/HLSPlaylist\.m3u8(?:[?#]|$)/i.test(r.url)) || preferred[0];
+    return { url: playlist ? playlist.url : `https://v.redd.it/${redditFamily.slice(7)}/HLSPlaylist.m3u8`, kind: 'manifest', mime: playlist?.mime || '' };
+  }
+  function hints(video, { singlePlayer = false, singleBlobPlayer = false, boundOnly = false } = {}) {
     // Include entries that arrived before an observer callback was delivered.
     try { for (const entry of globalThis.performance?.getEntriesByType?.('resource') || []) remember(entry.name); } catch { /* timing API unavailable */ }
     const source = sources.get(video.currentSrc || video.src)?.deref();
     const sourceBuffers = source ? Array.from(source.sourceBuffers) : [];
     const bindings = sourceBuffers.map(buffer => buffers.get(buffer)).filter(binding => binding?.record);
     if (bindings.length && bindings.length === sourceBuffers.length) {
-      const master = masterFor(bindings.map(binding => binding.record));
+      const records = bindings.map(binding => binding.record);
+      const master = masterFor(records);
       if (master) return [{ url: master.url, kind: 'manifest', mime: master.mime }];
+      const families = new Set(records.map(record => family(record.url)));
+      const redditFamily = families.size === 1 ? [...families][0] : '';
+      if (redditFamily?.startsWith('reddit:')) return [redditManifestFor(redditFamily)];
       const files = bindings.map(binding => ({ url: fileUrl(binding.record),
         kind: /^audio\//i.test(binding.mime) ? 'audio' : /mp4a|opus|vorbis/i.test(binding.mime) ? 'combined' : 'video', mime: binding.mime }));
       if (files.every(file => file.url) && files.some(file => file.kind !== 'audio')) return files.slice(0, 4);
@@ -154,6 +174,13 @@
       if (record) return [{ url: record.url, kind: 'manifest', mime: record.mime }];
       const files = matching.filter(record => fileUrl(record));
       if (files.length === 1) return [{ url: files[0].url, kind: 'combined', mime: files[0].mime }];
+    }
+    if ((singlePlayer || singleBlobPlayer) && !boundOnly && /(^|\.)reddit\.com$/.test(location.hostname)) {
+      // Reddit post pages often contain comment GIF <video> tags alongside one
+      // active blob streaming player; collapse observed v.redd.it sub-playlists
+      // and CMAF files by video ID and accept only a single unambiguous video.
+      const redditFamilies = new Set([...resources.values()].map(r => family(r.url)).filter(id => id?.startsWith('reddit:')));
+      if (redditFamilies.size === 1) return [redditManifestFor([...redditFamilies][0])];
     }
     if (singlePlayer && !boundOnly) {
       const manifests = [...resources.values()].filter(record => record.kind === 'manifest');

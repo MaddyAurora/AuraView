@@ -32,19 +32,29 @@ function harness() {
     assert.fail(`Unexpected import ${name}`);
   };
   new Function('require', 'module', 'exports', code)(require, output, output.exports);
-  const find = (node, type) => node?.type === type ? node : React.Children.toArray(node?.props?.children).map((child) => find(child, type)).find(Boolean);
+  const find = (node, predicate) => {
+    if (!node || typeof node !== 'object') return;
+    if (typeof predicate === 'string' ? node.type === predicate : predicate(node)) return node;
+    return React.Children.toArray(node?.props?.children).map((child) => find(child, predicate)).find(Boolean);
+  };
   const render = (next = {}) => {
     Object.assign(props, next);
     let iterations = 0;
     do {
       assert.ok(++iterations < 15); dirty = false; cursor = 0;
       tree = output.exports.AddressBar(props); input = find(tree, 'input');
-      input.ref.current = { focus() { calls.focused++; input.props.onFocus({ target: { select() { calls.selected++; } } }); }, select() { calls.selected++; } };
+      input.ref.current = { focus() { calls.focused++; input.props.onFocus({ target: { select() { calls.selected++; } } }); }, select() { calls.selected++; }, blur() {} };
       effects.splice(0).forEach((fn) => fn());
     } while (dirty);
   };
   render();
-  return { calls, render, get input() { return input; }, submit() { find(tree, 'form').props.onSubmit({ preventDefault() {} }); } };
+  return {
+    calls,
+    render,
+    get input() { return input; },
+    get goButton() { return find(tree, (node) => node.type === 'button' && node.props?.type === 'submit'); },
+    submit() { find(tree, 'form').props.onSubmit({ preventDefault() {} }); render(); },
+  };
 }
 
 test('selected text replaces the address without navigation and survives page status updates or further typing', () => {
@@ -71,4 +81,34 @@ test('split address waits until its native layout enables editing and handles re
   h.render({ fillRequest: { id: 'selection-2', text: 'https://example.com/selected' } });
   assert.equal(h.calls.focused, 2); assert.deepEqual(h.calls.applied, ['selection-1', 'selection-2']);
   assert.deepEqual(h.calls.navigated, []);
+});
+
+test('Go button appears on paste or edit, stays clickable without blurring, and hides after submit or Escape', () => {
+  const h = harness();
+  assert.equal(h.goButton, undefined, 'hidden while idle');
+  h.input.props.onFocus({ target: { select() {} } }); h.render();
+  assert.equal(h.goButton, undefined, 'still hidden when merely focused without editing');
+
+  // Right-click -> Paste (even when pasting the exact current URL) shows the Go button.
+  h.input.props.onPaste(); h.render();
+  assert.ok(h.goButton, 'visible after paste');
+  let prevented = false;
+  h.goButton.props.onMouseDown({ preventDefault() { prevented = true; } });
+  assert.equal(prevented, true, 'mouseDown prevents input blur before click submits');
+
+  // Pasting a new link and clicking Go navigates and hides the button.
+  h.input.props.onChange({ target: { value: 'https://www.reddit.com/r/GTA/comments/1ym8why/' } }); h.render();
+  assert.ok(h.goButton);
+  h.submit();
+  assert.deepEqual(h.calls.navigated, ['https://www.reddit.com/r/GTA/comments/1ym8why/']);
+  assert.equal(h.goButton, undefined, 'hides after navigation');
+
+  // Empty/whitespace input hides the Go button; Escape reverts and hides it.
+  h.input.props.onChange({ target: { value: '   ' } }); h.render();
+  assert.equal(h.goButton, undefined);
+  h.input.props.onChange({ target: { value: 'example.org' } }); h.render();
+  assert.ok(h.goButton);
+  h.input.props.onKeyDown({ key: 'Escape' }); h.render();
+  assert.equal(h.input.props.value, 'https://example.com/original');
+  assert.equal(h.goButton, undefined);
 });

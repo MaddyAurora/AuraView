@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Check, Clock, Cookie, Eraser, LoaderCircle, LogOut, Minus, Palette, Plus, Settings, ShieldCheck, X, ZoomIn } from 'lucide-react';
+import { AlertTriangle, Check, Clock, Cookie, Eraser, LoaderCircle, LogOut, Minus, Palette, Plus, Settings, ShieldCheck, X, ZoomIn } from 'lucide-react';
 import { readTheme, saveTheme, themes, ThemeId } from '../lib/theme';
 
 interface SettingsData { keepHistory: boolean; adblockEnabled: boolean }
@@ -38,6 +38,7 @@ export function BrowserSettingsWindow() {
   const [zooming, setZooming] = useState(false);
   const [theme, setTheme] = useState<ThemeId>(readTheme);
   const [busy, setBusy] = useState<Cleanup | 'toggle' | 'adblock' | null>(null);
+  const [confirming, setConfirming] = useState<Cleanup | null>(null);
   const [done, setDone] = useState<Partial<Record<Cleanup, boolean>>>({});
   const [error, setError] = useState('');
   const timers = useRef<Partial<Record<Cleanup, ReturnType<typeof setTimeout>>>>({});
@@ -48,6 +49,7 @@ export function BrowserSettingsWindow() {
     let stopZoom: (() => void) | undefined;
     const load = () => {
       setTheme(readTheme());
+      setConfirming(null);
       void invoke<ZoomData>('get_browser_zoom').then((value) => {
         if (!disposed && value && typeof value.percent === 'number') setZoomPercent(value.percent);
       }).catch(() => {});
@@ -95,7 +97,12 @@ export function BrowserSettingsWindow() {
     catch (e) { setError(String(e)); try { setSettings(await invoke<SettingsData>('get_browser_settings')); } catch { /* Keep the original error visible. */ } }
     finally { locked.current = false; setBusy(null); }
   };
-  return <section role="dialog" aria-label="Browser settings" className="h-screen overflow-auto rounded-md border border-[var(--av-374151)] bg-[var(--av-111923)] p-2 text-gray-200 text-xs" onKeyDown={(event) => { if (event.key === 'Escape') close(); }}>
+  const pendingAction = confirming ? actions.find((item) => item.id === confirming) : undefined;
+  return <section role="dialog" aria-label="Browser settings" className="h-screen overflow-auto rounded-md border border-[var(--av-374151)] bg-[var(--av-111923)] p-2 text-gray-200 text-xs" onKeyDown={(event) => {
+    if (event.key !== 'Escape') return;
+    if (confirming) { setConfirming(null); return; }
+    close();
+  }}>
     <header className="flex items-center justify-between px-2 pb-1"><span className="font-semibold">Settings</span><button onClick={close} title="Close settings" className="p-1 rounded hover:bg-white/10"><X className="w-3.5 h-3.5" /></button></header>
     <div className="flex items-center gap-3 w-full px-2.5 py-2 rounded">
       <ZoomIn className="w-4 h-4 shrink-0 text-cyan-400" />
@@ -120,7 +127,7 @@ export function BrowserSettingsWindow() {
     </div>
     <button onClick={() => { void invoke('open_browser_history').catch((e) => setError(String(e))); }} className="flex items-center gap-3 w-full p-2.5 rounded hover:bg-white/5 text-left"><Clock className="w-4 h-4 text-cyan-400" /><span>History</span><span className="ml-auto text-gray-500">View visited pages</span></button>
     <div className="my-1 border-t border-[var(--av-293545)]" />
-    {actions.map(({ id, label, description, icon: Icon }) => <button key={id} disabled={!!busy} onClick={() => { void run(id); }}
+    {actions.map(({ id, label, description, icon: Icon }) => <button key={id} disabled={!!busy} onClick={() => { setError(''); setConfirming(id); }}
       className={`flex w-full gap-3 rounded p-2.5 text-left transition-colors disabled:cursor-wait ${done[id] ? 'bg-emerald-950/70 text-emerald-300' : 'hover:bg-white/5'}`}>
       {busy === id ? <LoaderCircle className="w-4 h-4 shrink-0 mt-0.5 animate-spin" /> : done[id] ? <Check className="w-4 h-4 shrink-0 mt-0.5" /> : <Icon className="w-4 h-4 shrink-0 mt-0.5 text-gray-400" />}
       <span><span className="block font-medium">{done[id] ? `${label} — done` : label}</span><span className={`block mt-1 text-[11px] leading-4 ${done[id] ? 'text-emerald-400' : 'text-gray-400'}`}>{description}</span></span>
@@ -149,6 +156,32 @@ export function BrowserSettingsWindow() {
       </div>
     </div>
     {error && <p role="alert" className="m-2 text-red-300 break-words">{error}</p>}
+    {pendingAction && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3" onClick={() => setConfirming(null)}>
+        <div role="alertdialog" aria-modal="true" aria-labelledby="cleanup-confirm-title" aria-describedby="cleanup-confirm-desc"
+          onClick={(event) => event.stopPropagation()}
+          className="w-full max-w-[296px] rounded-lg border border-[var(--av-374151)] bg-[var(--av-151e28)] p-3.5 shadow-2xl">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+            <div className="min-w-0">
+              <h2 id="cleanup-confirm-title" className="font-semibold text-gray-100">{`${pendingAction.label}?`}</h2>
+              <p id="cleanup-confirm-desc" className="mt-1.5 text-[11px] leading-4 text-gray-400">{pendingAction.description}</p>
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={() => setConfirming(null)}
+              className="rounded-md border border-[var(--av-293545)] bg-[var(--av-0f141b)] px-3 py-1.5 text-xs font-medium text-gray-300 hover:bg-white/10 hover:text-white transition-colors">
+              Cancel
+            </button>
+            <button type="button" aria-label={`Confirm ${pendingAction.label}`}
+              onClick={() => { const id = pendingAction.id; setConfirming(null); void run(id); }}
+              className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 transition-colors">
+              Clear
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
   </section>;
 }
 

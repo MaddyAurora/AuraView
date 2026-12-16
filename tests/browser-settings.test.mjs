@@ -61,11 +61,29 @@ test('theme picker saves the selected theme and updates its selection', async ()
   } finally { h.dispose(); }
 });
 
-test('cleanup stays pending until native completion, then turns green for exactly five seconds', async () => {
+test('cleanup asks for confirmation first, supports cancel/Escape, and turns green for five seconds after completion', async () => {
   const h = harness();
   try {
     h.render(); await settle();
+    const initialCalls = h.calls.length;
     h.button('Clear browser history').props.onClick();
+    assert.equal(h.calls.length, initialCalls, 'clicking cleanup must not clear before confirmation');
+    const dialog = h.nodes((node) => node.props.role === 'alertdialog')[0];
+    assert.ok(dialog, 'confirmation dialog must appear');
+    assert.match(h.text(dialog), /Clear browser history\?/);
+    // Cancel dismisses the confirmation without clearing.
+    h.button('Cancel').props.onClick();
+    assert.equal(h.nodes((node) => node.props.role === 'alertdialog').length, 0);
+    assert.equal(h.calls.length, initialCalls);
+    // Escape dismisses confirmation without closing Settings; a second Escape closes Settings.
+    h.button('Clear browser history').props.onClick();
+    h.render().props.onKeyDown({ key: 'Escape' });
+    assert.equal(h.nodes((node) => node.props.role === 'alertdialog').length, 0);
+    assert.equal(h.calls.some((call) => call.command === 'close_browser_settings'), false);
+    // Confirming runs the cleanup and turns green for 5 seconds on completion.
+    h.button('Clear browser history').props.onClick();
+    h.button('Confirm Clear browser history').props.onClick();
+    assert.equal(h.nodes((node) => node.props.role === 'alertdialog').length, 0);
     assert.equal(h.calls.at(-1).command, 'clear_browser_data');
     assert.deepEqual(h.calls.at(-1).args, { action: 'history' });
     assert.equal(h.button('Clear cookies').props.disabled, true);
@@ -74,19 +92,27 @@ test('cleanup stays pending until native completion, then turns green for exactl
     assert.match(h.button('Clear browser history').props.className, /emerald/);
     h.clock.advance(4999); assert.match(h.button('Clear browser history').props.className, /emerald/);
     h.clock.advance(1); assert.doesNotMatch(h.button('Clear browser history').props.className, /emerald/);
+    h.render().props.onKeyDown({ key: 'Escape' });
+    assert.equal(h.calls.at(-1).command, 'close_browser_settings');
   } finally { h.dispose(); }
 });
 
-test('failed cleanup shows an error without success feedback, and cookies/sessions use distinct actions', async () => {
+test('failed cleanup shows an error without success feedback, and cookies/sessions require confirmation with distinct actions', async () => {
   const h = harness();
   try {
     h.render(); await settle();
+    const beforeCookies = h.calls.length;
     h.button('Clear cookies').props.onClick();
+    assert.equal(h.calls.length, beforeCookies);
+    h.button('Confirm Clear cookies').props.onClick();
     assert.deepEqual(h.calls.at(-1).args, { action: 'cookies' });
     h.pending.shift().reject(new Error('Cleanup failed')); await settle();
     assert.match(h.text(h.nodes((node) => node.props.role === 'alert')[0]), /Cleanup failed/);
     assert.doesNotMatch(h.button('Clear cookies').props.className, /emerald/);
+    const beforeSessions = h.calls.length;
     h.button('Clear login sessions').props.onClick();
+    assert.equal(h.calls.length, beforeSessions);
+    h.button('Confirm Clear login sessions').props.onClick();
     assert.deepEqual(h.calls.at(-1).args, { action: 'sessions' });
     h.pending.shift().resolve(); await settle();
     assert.match(h.button('Clear login sessions').props.className, /emerald/);

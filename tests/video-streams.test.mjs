@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../src-tauri/src/video-streams.js', import.meta.url), 'utf8');
-function page() {
+function page(href = 'https://example.com/feed') {
   const entries = []; let nextBlob = 0, observe;
   class PageURL extends URL {
     static createObjectURL() { return `blob:https://example.com/stream-${++nextBlob}`; }
@@ -21,7 +21,7 @@ function page() {
     text() { return Promise.resolve(this.data); }
   }
   class PerformanceObserver { constructor(fn) { observe = fn; } observe() {} }
-  const context = { URL: PageURL, location: new URL('https://example.com/feed'), MediaSource, SourceBuffer, Response,
+  const context = { URL: PageURL, location: new URL(href), MediaSource, SourceBuffer, Response,
     PerformanceObserver, performance: { getEntriesByType: () => entries }, ArrayBuffer, Uint8Array };
   const api = vm.runInNewContext(source, context);
   return { api, URL: PageURL, MediaSource, Response,
@@ -109,4 +109,44 @@ test('missing audio bindings and identical transferred initialization buffers st
   other.media.addSourceBuffer('video/mp4').appendBuffer(transferred);
   assert.equal(h.api.hints(other.video, { boundOnly: true }).length, 0, 'identical bytes from two origins cannot identify a URL');
   buffer.fail = true; assert.throws(() => buffer.appendBuffer(transferred), /original append error/);
+});
+test('DASH MPD manifests and bound v.redd.it buffers resolve to their matching master playlist', async () => {
+  const h = page(), dash = h.player();
+  await new h.Response(
+    'https://v.redd.it/v0k5o7115x7i1/DASHPlaylist.mpd',
+    '<MPD><Period><AdaptationSet><Representation><BaseURL>CMAF_720.mp4</BaseURL></Representation></AdaptationSet><AdaptationSet><Representation><BaseURL>CMAF_AUDIO_128.mp4</BaseURL></Representation></AdaptationSet></Period></MPD>',
+    'application/dash+xml',
+  ).text();
+  await h.append(dash.media, 'https://v.redd.it/v0k5o7115x7i1/CMAF_720.mp4', 'video/mp4; codecs="avc1.4d401f"');
+  await h.append(dash.media, 'https://v.redd.it/v0k5o7115x7i1/CMAF_AUDIO_128.mp4', 'audio/mp4; codecs="mp4a.40.2"');
+  assert.deepEqual(plain(h.api.hints(dash.video, { boundOnly: true })), [{
+    url: 'https://v.redd.it/v0k5o7115x7i1/DASHPlaylist.mpd', kind: 'manifest', mime: 'application/dash+xml',
+  }]);
+
+  // Even without parsed manifest bodies, bound v.redd.it buffers select their own observed playlist.
+  const h2 = page(), first = h2.player(), second = h2.player();
+  h2.resource('https://v.redd.it/other999/HLSPlaylist.m3u8?a=other');
+  h2.resource('https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8?a=selected');
+  await h2.append(first.media, 'https://v.redd.it/v0k5o7115x7i1/CMAF_360.mp4', 'video/mp4');
+  await h2.append(first.media, 'https://v.redd.it/v0k5o7115x7i1/CMAF_AUDIO_128.mp4', 'audio/mp4');
+  await h2.append(second.media, 'https://v.redd.it/unobserved123/CMAF_360.mp4', 'video/mp4');
+  assert.deepEqual(plain(h2.api.hints(first.video, { boundOnly: true })), [{
+    url: 'https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8?a=selected', kind: 'manifest', mime: '',
+  }]);
+  assert.deepEqual(plain(h2.api.hints(second.video, { boundOnly: true })), [{
+    url: 'https://v.redd.it/unobserved123/HLSPlaylist.m3u8', kind: 'manifest', mime: '',
+  }]);
+
+  // A Reddit post page with comment GIFs has one active blob player and one v.redd.it family.
+  const h3 = page('https://www.reddit.com/r/GTA/comments/1ym8why/caramelladansen_gta_6_version/');
+  const postPlayer = h3.player();
+  h3.resource('https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8?v=1');
+  h3.resource('https://v.redd.it/v0k5o7115x7i1/CMAF_360.m3u8');
+  h3.resource('https://v.redd.it/v0k5o7115x7i1/CMAF_AUDIO_128.m3u8');
+  assert.deepEqual(plain(h3.api.hints(postPlayer.video, { singlePlayer: false, singleBlobPlayer: true })), [{
+    url: 'https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8?v=1', kind: 'manifest', mime: '',
+  }]);
+  // Multiple distinct v.redd.it videos on a feed stay ambiguous.
+  h3.resource('https://v.redd.it/secondvideo99/HLSPlaylist.m3u8?v=1');
+  assert.equal(h3.api.hints(postPlayer.video, { singlePlayer: false, singleBlobPlayer: true }).length, 0);
 });

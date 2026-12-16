@@ -1,6 +1,83 @@
-use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
 use tauri::{AppHandle, Manager};
 use super::{browser_label, registry, BrowserBounds, BrowserViewRef, LAYOUT_LOCK};
+
+// Tracks whether the main window is in fullscreen so our Windows WM_NCCALCSIZE
+// subclass prevents tao from clamping maximized borderless windows to rcWork
+// (which otherwise leaves a taskbar-height non-client border strip at the bottom).
+static WINDOW_FULLSCREEN: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+mod win_frame {
+    use super::WINDOW_FULLSCREEN;
+    use std::sync::atomic::Ordering;
+    use windows::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{
+                SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+                SWP_NOZORDER, WM_NCCALCSIZE, WM_NCDESTROY,
+            },
+        },
+    };
+
+    const SUBCLASS_ID: usize = 0x4156_4653;
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _ref_data: usize,
+    ) -> LRESULT {
+        if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID);
+            return DefSubclassProc(hwnd, msg, wparam, lparam);
+        }
+        if msg == WM_NCCALCSIZE && wparam.0 != 0 && WINDOW_FULLSCREEN.load(Ordering::SeqCst) {
+            return LRESULT(0);
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    pub fn install(window: &tauri::Window) -> Result<(), String> {
+        let hwnd = HWND(window.hwnd().map_err(|e| e.to_string())?.0);
+        let ok = unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) }.as_bool();
+        if !ok {
+            return Err("Unable to install fullscreen frame handler".into());
+        }
+        Ok(())
+    }
+
+    pub fn refresh(window: &tauri::Window) {
+        let window_copy = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(raw) = window_copy.hwnd() {
+                unsafe {
+                    let _ = SetWindowPos(
+                        HWND(raw.0),
+                        None,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        });
+    }
+}
+
+fn set_window_fullscreen(window: &tauri::Window, fullscreen: bool) -> Result<(), String> {
+    WINDOW_FULLSCREEN.store(fullscreen, Ordering::SeqCst);
+    window.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    win_frame::refresh(window);
+    Ok(())
+}
 
 type Layout = Vec<(BrowserViewRef, BrowserBounds, &'static str)>;
 
@@ -46,8 +123,24 @@ impl FullscreenState {
 
 pub fn initialize(app: &AppHandle) -> Result<(), String> {
     let window = app.get_window("main").ok_or("Main window is not ready")?;
-    STATE.lock().unwrap().browser_fullscreen = window.is_fullscreen().map_err(|e| e.to_string())?;
+    let fullscreen = window.is_fullscreen().map_err(|e| e.to_string())?;
+    STATE.lock().unwrap().browser_fullscreen = fullscreen;
+    WINDOW_FULLSCREEN.store(fullscreen, Ordering::SeqCst);
+    #[cfg(windows)]
+    win_frame::install(&window)?;
     Ok(())
+}
+
+pub fn on_window_resized(app: &AppHandle) {
+    if STATE.lock().unwrap().content.is_none() { return; }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _layout = LAYOUT_LOCK.lock().unwrap();
+        let Some(content) = STATE.lock().unwrap().content.clone() else { return; };
+        if let Ok(bounds) = viewport(&app) {
+            let _ = apply_layout(&app, &content_layout(&content, bounds));
+        }
+    });
 }
 
 fn same_view(left: &BrowserViewRef, right: &BrowserViewRef) -> bool {
@@ -102,7 +195,7 @@ fn leave(app: &AppHandle, exit_document: bool) -> Result<(), String> {
         }
     }
     let window = app.get_window("main").ok_or("Main window is not ready")?;
-    window.set_fullscreen(browser_fullscreen).map_err(|e| e.to_string())?;
+    set_window_fullscreen(&window, browser_fullscreen)?;
     // React's resize observer subsequently refreshes these bounds if the window
     // size changed. The original native views and video playback stay alive.
     apply_layout(app, &layout)
@@ -120,19 +213,22 @@ fn content_changed(app: &AppHandle, view: BrowserViewRef, active: bool, sequence
         // reapply the current mode rather than letting that late event win.
         let fullscreen = STATE.lock().unwrap().desired_window_fullscreen();
         let window = app.get_window("main").ok_or("Main window is not ready")?;
-        return window.set_fullscreen(fullscreen).map_err(|e| e.to_string());
+        return set_window_fullscreen(&window, fullscreen);
     }
     let key = view.key()?;
     let visible = registry().lock().unwrap().states.get(&key)
         .is_some_and(|state| state.lock().unwrap().visible);
-    if !visible { return Ok(()) }
+    if !visible {
+        WINDOW_FULLSCREEN.store(STATE.lock().unwrap().desired_window_fullscreen(), Ordering::SeqCst);
+        return Ok(());
+    }
     if STATE.lock().unwrap().content.as_ref().is_some_and(|content| same_view(&content.view, &view)) {
         return Ok(());
     }
     leave(app, true)?;
     let window = app.get_window("main").ok_or("Main window is not ready")?;
     let content = STATE.lock().unwrap().begin_content(view);
-    window.set_fullscreen(true).map_err(|e| e.to_string())?;
+    set_window_fullscreen(&window, true)?;
     apply_layout(app, &content_layout(&content, viewport(app)?))
 }
 
@@ -180,7 +276,7 @@ pub fn toggle_browser(app: &AppHandle) -> Result<(), String> {
     };
     if in_video { return leave(app, true); }
     let window = app.get_window("main").ok_or("Main window is not ready")?;
-    window.set_fullscreen(browser_fullscreen).map_err(|e| e.to_string())
+    set_window_fullscreen(&window, browser_fullscreen)
 }
 
 pub fn install(app: &AppHandle, webview: &tauri::Webview, view: BrowserViewRef) -> tauri::Result<()> {
@@ -195,6 +291,11 @@ pub fn install(app: &AppHandle, webview: &tauri::Webview, view: BrowserViewRef) 
                     if let Some(core) = sender {
                         let mut active = windows_core::BOOL(0);
                         core.ContainsFullScreenElement(&mut active)?;
+                        if active.as_bool() {
+                            WINDOW_FULLSCREEN.store(true, Ordering::SeqCst);
+                        } else if STATE.try_lock().is_ok_and(|state| !state.browser_fullscreen) {
+                            WINDOW_FULLSCREEN.store(false, Ordering::SeqCst);
+                        }
                         let app = app.clone();
                         let view = view.clone();
                         let revision = sequence.fetch_add(1, Ordering::SeqCst) + 1;

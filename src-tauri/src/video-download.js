@@ -150,27 +150,138 @@
     } catch { /* player internals may change; keep normal extraction available */ }
     return result;
   }
-  function redditPlayerManifest(video) {
-    // Reddit's player exposes its complete playlist on the owning custom
-    // element, even when its video uses a blob and byte-range media requests.
+  const isRedditPlayer = (node) => /^shreddit-player(?:-[a-z0-9-]+)?$/i.test(node?.tagName || '');
+  function redditPlaylistUrl(value) {
+    if (!value || typeof value !== 'string') return '';
+    try {
+      const url = new URL(value, location.href);
+      if (url.protocol === 'https:' && url.hostname === 'v.redd.it' && !url.username && !url.password
+        && !url.pathname.includes('..') && !url.pathname.includes('//')
+        && /^\/[a-z0-9/_-]+\/(?:HLSPlaylist\.m3u8|DASHPlaylist\.mpd)$/i.test(url.pathname)) {
+        return url.href;
+      }
+    } catch { /* invalid player URL */ }
+    return '';
+  }
+  function redditVideoIdPlaylist(value) {
+    if (!value || typeof value !== 'string') return '';
+    try {
+      const url = new URL(value, location.href);
+      if (url.protocol !== 'https:' || url.hostname !== 'v.redd.it' || url.username || url.password) return '';
+      const prefix = /^\/((?:[a-z0-9]+|link\/[a-z0-9]+\/asset\/[a-z0-9]+))(?:\/|$)/i.exec(url.pathname)?.[1];
+      if (prefix) return `https://v.redd.it/${prefix}/HLSPlaylist.m3u8`;
+    } catch { /* non-v.redd.it URL */ }
+    return '';
+  }
+  function redditPackagedMedia(node) {
+    const raw = node.getAttribute?.('packaged-media-json') || node.getAttribute?.('playback-media-json');
+    if (!raw || raw.length > 256 * 1024) return;
+    try {
+      const data = JSON.parse(raw);
+      const queue = [data];
+      for (let i = 0; i < queue.length && i < 128; i++) {
+        const value = queue[i];
+        if (typeof value === 'string') {
+          const playlist = redditPlaylistUrl(value);
+          if (playlist) return { url: playlist, kind: 'manifest', mime: '' };
+        } else if (value && typeof value === 'object') {
+          for (const child of Object.values(value)) if (child != null) queue.push(child);
+        }
+      }
+      const permutations = Array.isArray(data?.playbackMp4s?.permutations) ? data.playbackMp4s.permutations : [];
+      let bestUrl = '', bestPixels = -1;
+      for (const item of permutations) {
+        const candidate = item?.source?.url;
+        if (typeof candidate !== 'string') continue;
+        try {
+          const url = new URL(candidate, location.href);
+          if (url.protocol !== 'https:' || url.hostname !== 'packaged-media.redd.it' || url.username || url.password) continue;
+          const dims = item?.source?.dimensions;
+          const pixels = (Number(dims?.width) || 0) * (Number(dims?.height) || 0);
+          if (pixels >= bestPixels) { bestPixels = pixels; bestUrl = url.href; }
+        } catch { /* invalid packaged media URL */ }
+      }
+      if (bestUrl) return { url: bestUrl, kind: 'combined', mime: 'video/mp4' };
+    } catch { /* malformed packaged media JSON */ }
+  }
+  function redditPlayerManifest(video, pageUrl = '') {
+    // Reddit's players (shreddit-player, shreddit-player-2, shreddit-player-static-hlsjs,
+    // old Reddit) expose their playlist on the owning custom element, child/shadow
+    // <source> tags, or post metadata, even when playback uses a blob URL.
     // Walk through shadow hosts so a feed never borrows a neighboring player.
     if (!/(^|\.)reddit\.com$/.test(location.hostname)) return;
-    for (let node = parent(video), depth = 0; node && depth < 32; depth++, node = parent(node)) {
-      if (!node.matches?.('shreddit-player')) continue;
-      try {
-        const url = new URL(node.getAttribute('src') || '', location.href);
-        if (url.protocol === 'https:' && url.hostname === 'v.redd.it' && !url.username && !url.password
-          && /^\/[a-z0-9]+\/(?:HLSPlaylist\.m3u8|DASHPlaylist\.mpd)$/i.test(url.pathname)) {
-          return { url: url.href, kind: 'manifest', mime: '' };
+    let fallbackManifest, packagedFallback, explicitNonPlaylist = false, isolated = false;
+    const seenRoots = new Set();
+    const recordRoot = (node) => {
+      const root = node?.getRootNode?.();
+      if (root && root !== document) seenRoots.add(root);
+    };
+    recordRoot(video);
+    for (let node = parent(video), depth = 0; node && depth < 64; depth++, node = parent(node)) {
+      recordRoot(node);
+      if (node === document.body || node === document.documentElement) break;
+      if (isRedditPlayer(node)) {
+        if (node.getAttribute?.('gif') !== null || node.getAttribute?.('media-placement') === 'comment') isolated = true;
+        const directSrc = node.getAttribute?.('src') || (typeof node.src === 'string' ? node.src : '');
+        const direct = redditPlaylistUrl(directSrc);
+        if (direct) return { url: direct, kind: 'manifest', mime: '' };
+        if (directSrc) explicitNonPlaylist = true;
+        for (const attr of ['data-hls-url', 'data-mpd-url']) {
+          const url = redditPlaylistUrl(node.getAttribute?.(attr));
+          if (url) return { url, kind: 'manifest', mime: '' };
         }
-      } catch { /* invalid player URL */ }
-      return;
+        const roots = [video, node, node.shadowRoot, ...seenRoots];
+        for (const root of roots) {
+          for (const source of root?.querySelectorAll?.('source') || []) {
+            const url = redditPlaylistUrl(source.getAttribute?.('src') || source.src);
+            if (url) return { url, kind: 'manifest', mime: '' };
+          }
+        }
+        const packaged = redditPackagedMedia(node);
+        if (packaged?.kind === 'manifest') return packaged;
+        if (packaged) packagedFallback ||= packaged;
+        if (!isolated && !explicitNonPlaylist) {
+          for (const attr of ['preview', 'caption-url']) {
+            const url = redditVideoIdPlaylist(node.getAttribute?.(attr));
+            if (url) { fallbackManifest ||= { url, kind: 'manifest', mime: '' }; break; }
+          }
+        }
+        if (isolated || explicitNonPlaylist) return packagedFallback;
+        continue;
+      }
+      if (node.matches?.('shreddit-comment')) { isolated = true; break; }
+      const playableInside = [...(node.querySelectorAll?.('video') || [])].filter(playable);
+      if (playableInside.length > 1) break;
+      for (const attr of ['data-hls-url', 'data-mpd-url']) {
+        const url = redditPlaylistUrl(node.getAttribute?.(attr));
+        if (url) return { url, kind: 'manifest', mime: '' };
+      }
+      if (node.matches?.('shreddit-post')) {
+        if (!isolated && !explicitNonPlaylist) {
+          const url = redditVideoIdPlaylist(node.getAttribute?.('content-href'));
+          if (url) return { url, kind: 'manifest', mime: '' };
+        }
+        break;
+      }
+      if (node.matches?.('article')) break;
     }
+    if (fallbackManifest) return fallbackManifest;
+    // A post page or lightbox can render the player outside <shreddit-post>.
+    // Only use the page's matching post when this player resolved that route.
+    if (!isolated && !explicitNonPlaylist && pageUrl && pageUrl === mediaLink(location.href)) {
+      const posts = [...(document.querySelectorAll?.('shreddit-post') || [])]
+        .filter((post) => mediaLink(post.getAttribute?.('permalink') || '') === pageUrl);
+      if (posts.length === 1) {
+        const url = redditVideoIdPlaylist(posts[0].getAttribute?.('content-href'));
+        if (url) return { url, kind: 'manifest', mime: '' };
+      }
+    }
+    return packagedFallback;
   }
   function redditVideoTitle(video) {
     if (!/(^|\.)reddit\.com$/.test(location.hostname)) return '';
     for (let node = parent(video), depth = 0; node && depth < 32; depth++, node = parent(node)) {
-      if (node.matches?.('shreddit-player,shreddit-post')) {
+      if (isRedditPlayer(node) || node.matches?.('shreddit-post')) {
         const title = node.getAttribute('post-title')?.trim();
         if (title) return title.slice(0, 1024);
       }
@@ -383,8 +494,14 @@
       states.set(video, state); pending.set(id, { video, state });
       pinned = pending.get(id);
       closeMenu(true);
-      const redditManifest = redditPlayerManifest(video);
-      const streams = redditManifest ? [redditManifest] : mediaStreams.hints(video, { singlePlayer: [...videos].filter((v) => v.isConnected).length === 1, boundOnly: info.ad });
+      const redditManifest = redditPlayerManifest(video, info.pageUrl);
+      const connected = [...videos].filter((v) => v.isConnected);
+      const blobPlayers = connected.filter((v) => /^blob:/i.test(v.currentSrc || v.src || ''));
+      const streams = redditManifest ? [redditManifest] : mediaStreams.hints(video, {
+        singlePlayer: connected.length === 1,
+        singleBlobPlayer: blobPlayers.length === 1 && blobPlayers[0] === video,
+        boundOnly: info.ad,
+      });
       if (!post({ kind: 'auraview-video-download', id, url: info.url, pageUrl: info.pageUrl, poster: info.poster, title: info.title,
         instagramVideoId: info.playerId,
         streams, streamOnly: info.ad, duration: Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null })) {

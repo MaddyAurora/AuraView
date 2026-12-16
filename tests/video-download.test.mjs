@@ -42,8 +42,8 @@ function page(href = 'https://example.com/feed') {
     matches(selector) { return selector.split(',').some((s) => s === this.tagName.toLowerCase() || s === '*' || (s === ':popover-open' && this.open) ||
       (s === ':focus-visible' && this.focusVisible) || (s === 'a[href]' && this.tagName === 'A' && this.href) || (s === '[role="dialog"]' && this.attrs.role === 'dialog') || (s === '[aria-modal="true"]' && this.attrs['aria-modal'] === 'true')); }
     querySelectorAll(selector) { return this.children.flatMap((c) => [...(c.matches(selector) ? [c] : []), ...c.querySelectorAll(selector)]); }
-    attachShadow() { this.shadow = new Element('shadow'); this.shadow.host = this; return this.shadow; }
-    getRootNode() { return this.host ? this : document; }
+    attachShadow(options) { this.shadow = new Element('shadow'); this.shadow.host = this; if (options?.mode === 'open') this.shadowRoot = this.shadow; return this.shadow; }
+    getRootNode() { let n = this; while (n.parentElement) n = n.parentElement; return n.host ? n : document; }
     showPopover() { this.open = true; this.lifts = (this.lifts || 0) + 1; }
     hidePopover() { this.open = false; }
   }
@@ -457,6 +457,112 @@ test('Reddit player discovery rejects untrusted or non-playlist player sources',
     player.setAttribute('src', url); const video = h.video('blob:https://www.reddit.com/video', player);
     h.hover(video); h.click(); assert.equal(h.messages[0].streams.length, 0);
   }
+});
+
+test('Reddit shreddit-player-2 resolves src, source tags, packaged-media-json, comment assets, and post content-href', () => {
+  const h = page('https://www.reddit.com/r/GTA/comments/1ym8why/caramelladansen_gta_6_version/');
+  const post = h.add(new h.Element('shreddit-post'));
+  post.setAttribute('permalink', '/r/GTA/comments/1ym8why/caramelladansen_gta_6_version/');
+  post.setAttribute('post-title', 'Caramelladansen GTA 6 version');
+  post.setAttribute('content-href', 'https://v.redd.it/v0k5o7115x7i1');
+  const player2 = h.add(new h.Element('shreddit-player-2'), post);
+  player2.setAttribute('src', 'https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8?v=1');
+  const v1 = h.video('blob:https://www.reddit.com/p2', player2);
+  h.hover(v1); h.click();
+  assert.equal(h.messages[0].title, 'Caramelladansen GTA 6 version');
+  assert.deepEqual(JSON.parse(JSON.stringify(h.messages[0].streams)), [{
+    url: 'https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8?v=1', kind: 'manifest', mime: ''
+  }]);
+
+  // Shadow <source> fallback when shreddit-player-2 omits src attribute.
+  const h2 = page('https://www.reddit.com/');
+  const p2Source = h2.add(new h2.Element('shreddit-player-2'));
+  p2Source.setAttribute('post-title', 'Shadow source title');
+  const shadow = p2Source.attachShadow({ mode: 'open' });
+  const sourceTag = new h2.Element('source');
+  sourceTag.setAttribute('src', 'https://v.redd.it/shadow123/DASHPlaylist.mpd?a=1');
+  shadow.append(sourceTag);
+  const v2 = h2.video('blob:https://www.reddit.com/p2-shadow', shadow);
+  h2.hover(v2); h2.click();
+  assert.equal(h2.messages[0].title, 'Shadow source title');
+  assert.deepEqual(JSON.parse(JSON.stringify(h2.messages[0].streams)), [{
+    url: 'https://v.redd.it/shadow123/DASHPlaylist.mpd?a=1', kind: 'manifest', mime: ''
+  }]);
+
+  // packaged-media-json with HLS URL, and fallback to highest-res packaged MP4.
+  const h3 = page('https://www.reddit.com/');
+  const p3 = h3.add(new h3.Element('shreddit-player-2'));
+  p3.setAttribute('packaged-media-json', JSON.stringify({
+    playbackMp4s: {
+      permutations: [
+        { source: { url: 'https://packaged-media.redd.it/abc/pb/m2-res_480p.mp4', dimensions: { width: 854, height: 480 } } },
+        { source: { url: 'https://packaged-media.redd.it/abc/pb/m2-res_1080p.mp4', dimensions: { width: 1920, height: 1080 } } },
+      ],
+    },
+  }));
+  const v3 = h3.video('blob:https://www.reddit.com/p3', p3);
+  h3.hover(v3); h3.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(h3.messages[0].streams)), [{
+    url: 'https://packaged-media.redd.it/abc/pb/m2-res_1080p.mp4', kind: 'combined', mime: 'video/mp4'
+  }]);
+
+  // Post content-href fallback when player-2 has no inline manifest attributes.
+  const h4 = page('https://www.reddit.com/r/GTA/comments/1ym8why/caramelladansen_gta_6_version/');
+  const post4 = h4.add(new h4.Element('shreddit-post'));
+  post4.setAttribute('permalink', '/r/GTA/comments/1ym8why/caramelladansen_gta_6_version/');
+  post4.setAttribute('content-href', 'https://v.redd.it/v0k5o7115x7i1');
+  const p4 = h4.add(new h4.Element('shreddit-player-2'), post4);
+  const v4 = h4.video('blob:https://www.reddit.com/p4', p4);
+  h4.hover(v4); h4.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(h4.messages[0].streams)), [{
+    url: 'https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8', kind: 'manifest', mime: ''
+  }]);
+
+  // Comment video asset path works and comment/GIF players never borrow shreddit-post content-href.
+  const h5 = page('https://www.reddit.com/r/GTA/comments/1ym8why/caramelladansen_gta_6_version/');
+  const commentPlayer = h5.add(new h5.Element('shreddit-player'));
+  commentPlayer.setAttribute('media-placement', 'comment');
+  commentPlayer.setAttribute('src', 'https://v.redd.it/link/1ym8why/asset/688zvqdgdx7i1/HLSPlaylist.m3u8?v=1');
+  const v5 = h5.video('blob:https://www.reddit.com/comment', commentPlayer);
+  h5.hover(v5); h5.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(h5.messages[0].streams)), [{
+    url: 'https://v.redd.it/link/1ym8why/asset/688zvqdgdx7i1/HLSPlaylist.m3u8?v=1', kind: 'manifest', mime: ''
+  }]);
+
+  const h6 = page('https://www.reddit.com/');
+  const post6 = h6.add(new h6.Element('shreddit-post'));
+  post6.setAttribute('content-href', 'https://v.redd.it/v0k5o7115x7i1');
+  const gifPlayer = h6.add(new h6.Element('shreddit-player'), post6);
+  gifPlayer.setAttribute('gif', '');
+  const v6 = h6.video('https://preview.redd.it/clip.gif?format=mp4', gifPlayer);
+  h6.hover(v6); h6.click();
+  assert.equal(h6.messages[0].streams.length, 0);
+
+  // shreddit-player-static-hlsjs, hidden secondary videos inside shreddit-post, and lightbox players outside shreddit-post.
+  const h7 = page('https://www.reddit.com/r/GTA/comments/1ym8why/caramelladansen_gta_6_version/');
+  const post7 = h7.add(new h7.Element('shreddit-post'));
+  post7.setAttribute('permalink', '/r/GTA/comments/1ym8why/caramelladansen_gta_6_version/');
+  post7.setAttribute('content-href', 'https://v.redd.it/v0k5o7115x7i1');
+  const hiddenVideo = h7.video('blob:https://www.reddit.com/hidden', post7);
+  hiddenVideo.style.display = 'none';
+  const staticPlayer = h7.add(new h7.Element('shreddit-player-static-hlsjs'), post7);
+  staticPlayer.setAttribute('preview', 'https://v.redd.it/v0k5o7115x7i1/CMAF_96.mp4');
+  const v7 = h7.video('blob:https://www.reddit.com/static-hls', staticPlayer);
+  h7.hover(v7); h7.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(h7.messages[0].streams)), [{
+    url: 'https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8', kind: 'manifest', mime: ''
+  }]);
+
+  const h8 = page('https://www.reddit.com/r/GTA/comments/1ym8why/caramelladansen_gta_6_version/');
+  const post8 = h8.add(new h8.Element('shreddit-post'));
+  post8.setAttribute('permalink', '/r/GTA/comments/1ym8why/caramelladansen_gta_6_version/');
+  post8.setAttribute('content-href', 'https://v.redd.it/v0k5o7115x7i1');
+  const lightbox = h8.add(new h8.Element('div'));
+  const v8 = h8.video('blob:https://www.reddit.com/lightbox', lightbox);
+  h8.hover(v8); h8.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(h8.messages[0].streams)), [{
+    url: 'https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8', kind: 'manifest', mime: ''
+  }]);
 });
 
 test('Reddit post routes resolve but home and ambiguous cards never use the feed URL', () => {

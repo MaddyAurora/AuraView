@@ -1140,6 +1140,27 @@ fn choose_resolution(app: &AppHandle, task: &Task, info: &mut Value) -> Result<b
     task.update(app, "preparing", if mp3 { "Preparing MP3 audio…" } else { "Preparing video and audio…" }, 0, None);
     Ok(mp3)
 }
+fn strip_query(url: &str) -> Option<String> {
+    let mut parsed = http_url(url)?;
+    if parsed.query().is_none() && parsed.fragment().is_none() {
+        return None;
+    }
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Some(parsed.into())
+}
+fn is_reddit_player_playlist(url: Option<&str>, streams: &[StreamHint]) -> bool {
+    url.and_then(http_url)
+        .is_some_and(|u| site(u.host_str().unwrap_or("")) == "reddit.com")
+        && streams.len() == 1
+        && streams[0].kind == "manifest"
+        && http_url(&streams[0].url).is_some_and(|u| {
+            let path = u.path().to_ascii_lowercase();
+            u.scheme() == "https"
+                && u.host_str() == Some("v.redd.it")
+                && (path.ends_with("/hlsplaylist.m3u8") || path.ends_with("/dashplaylist.mpd"))
+        })
+}
 fn extract_video(
     app: &AppHandle,
     task: &Task,
@@ -1179,24 +1200,42 @@ fn extract_video(
     }
     // A playlist taken from the selected Reddit player is more direct than
     // Reddit's post API, which may reject even an authenticated browser.
-    let reddit_player_playlist = url.and_then(http_url)
-        .is_some_and(|u| site(u.host_str().unwrap_or("")) == "reddit.com")
-        && task.request.streams.len() == 1
-        && task.request.streams[0].kind == "manifest"
-        && http_url(&task.request.streams[0].url).is_some_and(|u| {
-            u.scheme() == "https" && u.host_str() == Some("v.redd.it")
-                && (u.path().ends_with("/HLSPlaylist.m3u8") || u.path().ends_with("/DASHPlaylist.mpd"))
-        });
+    let reddit_player_playlist = is_reddit_player_playlist(url, &task.request.streams);
+    #[cfg(debug_assertions)]
+    {
+        let hints: Vec<_> = task.request.streams.iter().map(|s| {
+            let loc = http_url(&s.url)
+                .map(|u| format!("{}{}", u.host_str().unwrap_or(""), u.path()))
+                .unwrap_or_else(|| "invalid".into());
+            format!("{}:{loc}", s.kind)
+        }).collect();
+        eprintln!(
+            "[video-download] page_url={:?} streams={:?} reddit_player_playlist={}",
+            url.and_then(http_url).map(|u| format!("{}{}", u.host_str().unwrap_or(""), u.path())),
+            hints,
+            reddit_player_playlist,
+        );
+    }
+    let mut playlist_error = None;
     if reddit_player_playlist {
-        let directory = work.0.join("stream");
-        std::fs::create_dir(&directory).map_err(|e| e.to_string())?;
-        match extract_one(app, task, &tools, &directory, downloads,
-            Some(&task.request.streams[0].url), cookies, agent, None) {
-            Ok(path) => return Ok(path),
-            Err(error) => {
-                task.check()?;
-                if error.contains("protected") || error.contains("Live-stream") || task.has_selection() {
-                    return Err(error);
+        let mut candidates = vec![("stream", task.request.streams[0].url.clone())];
+        if let Some(clean) = strip_query(&task.request.streams[0].url) {
+            candidates.push(("stream-clean", clean));
+        }
+        for (dir_name, manifest_url) in candidates {
+            let directory = work.0.join(dir_name);
+            std::fs::create_dir(&directory).map_err(|e| e.to_string())?;
+            match extract_one(app, task, &tools, &directory, downloads,
+                Some(&manifest_url), cookies, agent, None) {
+                Ok(path) => return Ok(path),
+                Err(error) => {
+                    task.check()?;
+                    #[cfg(debug_assertions)]
+                    eprintln!("[video-download] reddit playlist ({dir_name}) failed: {error}");
+                    if error.contains("protected") || error.contains("Live-stream") || task.has_selection() {
+                        return Err(error);
+                    }
+                    playlist_error = Some(error);
                 }
             }
         }
@@ -1230,9 +1269,15 @@ fn extract_video(
         }
     }
     if task.request.streams.is_empty() || reddit_player_playlist {
+        if let Some(error) = playlist_error {
+            return Err(error);
+        }
         if url.and_then(http_url)
             .is_some_and(|u| site(u.host_str().unwrap_or("")) == "reddit.com")
-            && primary_error.as_deref().is_some_and(|error| error.contains("login or verification")) {
+            && primary_error.as_deref().is_some_and(|error| {
+                error.contains("login or verification") || error.contains("Reddit blocked the API lookup")
+            })
+        {
             return Err("Reddit blocked the video lookup, and AuraView could not identify the playing stream. Signing in to Reddit may help; you can also open the post, play it briefly, and retry.".into());
         }
         return Err(primary_error.unwrap_or_else(|| {
@@ -1681,6 +1726,7 @@ fn run_tool_with_timeout<F: FnMut(&str)>(
 fn friendly_error(text: &str) -> String {
     let text = text.to_ascii_lowercase();
     if text.contains("drm") { "This video is protected. Downloading is unavailable." }
+    else if text.contains("unable to access the reddit api") { "Reddit blocked the API lookup. Open the post, play the video briefly, and retry." }
     else if text.contains("sign in") || text.contains("login") || text.contains("cookies") { "The site requires a valid login or verification. Complete it in AuraView and retry." }
     else if text.contains("unsupported url") { "This video player is not supported yet. Try opening the individual video page." }
     else if text.contains("403") || text.contains("forbidden") { "The video server refused the download. Reload its page and retry." }
@@ -2220,6 +2266,31 @@ mod tests {
         assert!(validate(&request, "https://reddit.com/"));
         assert!(validate(&request, "https://old.reddit.com/r/example/"));
         assert!(!validate(&request, "https://reddit.com.example.com/"));
+        let hls = vec![StreamHint {
+            url: "https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8?v=1".into(),
+            kind: "manifest".into(),
+            mime: String::new(),
+        }];
+        assert!(is_reddit_player_playlist(Some("https://www.reddit.com/comments/1ym8why/"), &hls));
+        let comment = vec![StreamHint {
+            url: "https://v.redd.it/link/1ym8why/asset/688zvqdgdx7i1/hlsplaylist.m3u8".into(),
+            kind: "manifest".into(),
+            mime: String::new(),
+        }];
+        assert!(is_reddit_player_playlist(Some("https://www.reddit.com/comments/1ym8why/"), &comment));
+        let bad = vec![StreamHint {
+            url: "https://v.redd.it.evil.example/id/HLSPlaylist.m3u8".into(),
+            kind: "manifest".into(),
+            mime: String::new(),
+        }];
+        assert!(!is_reddit_player_playlist(Some("https://www.reddit.com/comments/1ym8why/"), &bad));
+        assert_eq!(
+            strip_query("https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8?v=1&a=token").as_deref(),
+            Some("https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8")
+        );
+        assert_eq!(strip_query("https://v.redd.it/v0k5o7115x7i1/HLSPlaylist.m3u8"), None);
+        assert!(friendly_error("ERROR: [Reddit] 1ym8why: Your IP address is unable to access the Reddit API")
+            .contains("Reddit blocked the API lookup"));
     }
     #[test]
     fn bluesky_post_permalinks_accept_bsky_aliases_but_not_lookalikes() {

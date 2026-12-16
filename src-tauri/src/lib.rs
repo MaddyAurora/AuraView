@@ -1362,6 +1362,9 @@ pub fn run() {
                     let _ = bookmark_folder::close(window.app_handle());
                     browser_settings::dismiss(window.app_handle());
                     tab_overflow::dismiss(window.app_handle(), false);
+                    if matches!(event, tauri::WindowEvent::Resized(_)) {
+                        fullscreen::on_window_resized(window.app_handle());
+                    }
                 }
             }
         })
