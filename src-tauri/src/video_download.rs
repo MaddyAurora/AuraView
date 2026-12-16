@@ -204,6 +204,8 @@ fn site(host: &str) -> &str {
         || host.ends_with(".twitter.com")
     {
         "x.com"
+    } else if matches!(host, "bsky.app" | "www.bsky.app") {
+        "bsky.app"
     } else {
         host
     }
@@ -1338,7 +1340,9 @@ fn extract_one(
     if mp3 { audio_download_args(&mut info, &mut args)?; }
     let reddit = http_url(&task.source)
         .is_some_and(|u| site(u.host_str().unwrap_or("")) == "reddit.com");
-    let title = if reddit && fallback && !task.request.title.trim().is_empty() {
+    let bluesky = http_url(&task.source)
+        .is_some_and(|u| site(u.host_str().unwrap_or("")) == "bsky.app");
+    let title = if (reddit || bluesky) && fallback && !task.request.title.trim().is_empty() {
         task.request.title.clone()
     } else { info["title"]
         .as_str()
@@ -2216,6 +2220,15 @@ mod tests {
         assert!(validate(&request, "https://reddit.com/"));
         assert!(validate(&request, "https://old.reddit.com/r/example/"));
         assert!(!validate(&request, "https://reddit.com.example.com/"));
+    }
+    #[test]
+    fn bluesky_post_permalinks_accept_bsky_aliases_but_not_lookalikes() {
+        let mut request = task().request.clone();
+        request.url = "blob:https://bsky.app/playing".into();
+        request.page_url = "https://bsky.app/profile/atrupar.com/post/3n4qkaqs2652a".into();
+        assert!(validate(&request, "https://bsky.app/profile/atrupar.com/post/3n4qkaqs2652a"));
+        assert!(validate(&request, "https://www.bsky.app/profile/atrupar.com"));
+        assert!(!validate(&request, "https://bsky.app.evil.example/"));
     }
     #[test]
     fn separate_source_bound_tracks_keep_audio_and_reject_incomplete_or_wrong_duration() {

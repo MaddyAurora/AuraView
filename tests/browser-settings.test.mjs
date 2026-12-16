@@ -6,7 +6,7 @@ import ts from 'typescript';
 import { fakeClock } from './fixtures/fake-clock.mjs';
 
 function harness() {
-  const clock = fakeClock(), slots = [], effects = new Map(), calls = [], pending = [];
+  const clock = fakeClock(), slots = [], effects = new Map(), calls = [], pending = [], listeners = new Map();
   let cursor = 0, dirty = false, tree;
   const hooks = {
     useState(initial) { const index = cursor++; if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
@@ -18,7 +18,8 @@ function harness() {
   const invoke = (command, args) => {
     calls.push({ command, args });
     if (command === 'get_browser_settings') return Promise.resolve({ keepHistory: true, adblockEnabled: true });
-    if (command === 'clear_browser_data' || command === 'set_keep_history' || command === 'set_adblock_enabled') return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    if (command === 'get_browser_zoom') return Promise.resolve({ zoom: 1, percent: 100 });
+    if (command === 'set_browser_zoom' || command === 'clear_browser_data' || command === 'set_keep_history' || command === 'set_adblock_enabled') return new Promise((resolve, reject) => pending.push({ resolve, reject }));
     return Promise.resolve();
   };
   const output = { exports: {} };
@@ -31,7 +32,7 @@ function harness() {
     if (name === 'react/jsx-runtime') return { jsx: (type, props) => React.createElement(type, props), jsxs: (type, props) => React.createElement(type, props) };
     if (name === 'lucide-react') return new Proxy({}, { get: () => () => null });
     if (name === '@tauri-apps/api/core') return { invoke };
-    if (name === '@tauri-apps/api/event') return { listen: async () => () => {} };
+    if (name === '@tauri-apps/api/event') return { listen: async (name, fn) => { listeners.set(name, fn); return () => { if (listeners.get(name) === fn) listeners.delete(name); }; } };
     assert.fail(`Unexpected import ${name}`);
   };
   const window = { addEventListener() {}, removeEventListener() {} };
@@ -41,7 +42,8 @@ function harness() {
     if (predicate(node)) found.push(node); React.Children.toArray(node.props?.children).forEach(visit); }; visit(render()); return found; };
   const text = (node) => typeof node === 'string' || typeof node === 'number' ? String(node) : node && typeof node === 'object' ? React.Children.toArray(node.props?.children).map(text).join(' ') : '';
   return { clock, calls, pending, render, text, nodes,
-    button(label) { return nodes((node) => node.type === 'button' && text(node).includes(label))[0]; },
+    emit(name, payload) { listeners.get(name)?.({ payload }); },
+    button(label) { return nodes((node) => node.type === 'button' && (text(node).includes(label) || node.props['aria-label'] === label))[0]; },
     dispose() { for (const effect of effects.values()) effect.cleanup?.(); },
   };
 }
@@ -124,5 +126,32 @@ test('ad blocking starts enabled and changes only after a successful native save
     h.pending.shift().reject(new Error('Settings could not be saved')); await settle();
     assert.match(h.text(h.nodes(node => node.props.role === 'alert')[0]), /could not be saved/);
     assert.equal(h.button('Ad blocking').props.disabled, false);
+  } finally { h.dispose(); }
+});
+
+test('zoom controls sit above History, adjust active page zoom, and track live browser zoom events', async () => {
+  const h = harness();
+  try {
+    const root = h.render(); await settle();
+    const children = React.Children.toArray(root.props.children);
+    const zoomIndex = children.findIndex((child) => h.text(child).includes('Zoom'));
+    const historyIndex = children.findIndex((child) => h.text(child).includes('History') && h.text(child).includes('View visited pages'));
+    assert.ok(zoomIndex > 0 && historyIndex > zoomIndex, 'Zoom must appear above History in Settings');
+    assert.equal(h.text(h.button('Reset zoom')).trim(), '100%');
+    assert.equal(h.button('Reset zoom').props.disabled, true);
+    h.button('Zoom in').props.onClick();
+    assert.deepEqual(h.calls.at(-1), { command: 'set_browser_zoom', args: { action: 'in' } });
+    h.pending.shift().resolve({ zoom: 1.25, percent: 125 }); await settle();
+    assert.equal(h.text(h.button('Reset zoom')).trim(), '125%');
+    assert.equal(h.button('Reset zoom').props.disabled, false);
+    h.button('Reset zoom').props.onClick();
+    assert.deepEqual(h.calls.at(-1), { command: 'set_browser_zoom', args: { action: 'reset' } });
+    h.pending.shift().resolve({ zoom: 1.0, percent: 100 }); await settle();
+    assert.equal(h.text(h.button('Reset zoom')).trim(), '100%');
+    h.emit('browser-zoom-changed', { zoom: 0.25, percent: 25 });
+    assert.equal(h.text(h.button('Reset zoom')).trim(), '25%');
+    assert.equal(h.button('Zoom out').props.disabled, true);
+    h.emit('browser-zoom-changed', { zoom: 5.0, percent: 500 });
+    assert.equal(h.button('Zoom in').props.disabled, true);
   } finally { h.dispose(); }
 });

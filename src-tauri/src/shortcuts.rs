@@ -28,6 +28,9 @@ fn toolbar_page_shortcut(key: u32, ctrl: bool, shift: bool, alt: bool) -> Option
         (0x47, false) => Some("find-next".to_string()),
         (0x47, true) => Some("find-previous".to_string()),
         (0x50, false) => Some("print".to_string()),
+        (0xBB, _) | (0x6B, false) => Some("zoom-in".to_string()),
+        (0xBD, false) | (0x6D, false) => Some("zoom-out".to_string()),
+        (0x30, false) | (0x60, false) => Some("zoom-reset".to_string()),
         _ => None,
     }
 }
@@ -39,6 +42,7 @@ pub fn install(app: &AppHandle, webview: &tauri::Webview, view: Option<BrowserVi
     #[cfg(windows)]
     {
         let app = app.clone();
+        let focus_label = webview.label().to_string();
         webview.with_webview(move |platform| unsafe {
             use webview2_com::{AcceleratorKeyPressedEventHandler, FocusChangedEventHandler};
             use webview2_com_sys::Microsoft::Web::WebView2::Win32::*;
@@ -88,6 +92,7 @@ pub fn install(app: &AppHandle, webview: &tauri::Webview, view: Option<BrowserVi
             }
             if let Some(view) = view {
                 let handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
+                    super::browser_zoom::note_focus(&focus_label);
                     let _ = super::bookmark_folder::close(&app);
                     let _ = app.emit_to("main", "browser-focus", view.clone());
                     Ok(())
@@ -109,6 +114,10 @@ pub async fn browser_page_action(app: AppHandle, tab_id: String, pane: String, a
     let (pane, _) = pane_details(Some(&pane))?;
     let label = browser_label(&tab_id, pane)?;
     let webview = app.get_webview(&label).ok_or("Browser pane is not ready")?;
+    if matches!(action.as_str(), "zoom-in" | "zoom-out" | "zoom-reset") {
+        super::browser_zoom::step_for_webview(&app, &webview, &action).await?;
+        return Ok(());
+    }
     if action == "devtools" {
         if webview.is_devtools_open() { webview.close_devtools(); } else { webview.open_devtools(); }
         return Ok(());
@@ -180,7 +189,10 @@ mod tests {
         assert_eq!(host_shortcut(0x7B, false, false, false).as_deref(), Some("devtools"));
         for key in [0x20, 0x1B, 0x46, 0x47, 0x50] { assert_eq!(host_shortcut(key, true, false, false), None); }
         for (key, shift, action) in [(0x46, false, "find"), (0x47, false, "find-next"),
-            (0x47, true, "find-previous"), (0x50, false, "print")] {
+            (0x47, true, "find-previous"), (0x50, false, "print"),
+            (0xBB, false, "zoom-in"), (0xBB, true, "zoom-in"), (0x6B, false, "zoom-in"),
+            (0xBD, false, "zoom-out"), (0x6D, false, "zoom-out"),
+            (0x30, false, "zoom-reset"), (0x60, false, "zoom-reset")] {
             assert_eq!(super::toolbar_page_shortcut(key, true, shift, false).as_deref(), Some(action));
             assert_eq!(super::toolbar_page_shortcut(key, true, shift, true), None);
         }

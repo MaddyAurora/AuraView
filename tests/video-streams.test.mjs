@@ -74,6 +74,30 @@ test('X poster identities select the matching stream from a timeline with severa
   h.resource('https://video.twimg.com/amplify_video/123456/pl/master.m3u8');
   assert.equal(h.api.hints(p.video)[0].url, 'https://video.twimg.com/amplify_video/123456/pl/master.m3u8');
 });
+test('Bluesky poster identities resolve their master playlist across encoded DIDs and ignore variants or subtitles', async () => {
+  const h = page(), p = h.player();
+  const did = 'did%3Aplc%3A4llrhdclvdlmmynkwsmg5tdc', cid = 'bafkreiauzfsleerobevr2ida2uxcnwffds4p473x7louvsaodovijabzbi';
+  p.video.poster = `https://video.bsky.app/watch/${did}/${cid}/thumbnail.jpg`;
+  h.resource(`https://video.bsky.app/watch/${did}/bafkreiothervideo/playlist.m3u8`);
+  h.resource(`https://video.bsky.app/watch/${did}/${cid}/360p/video.m3u8?session_id=abc`);
+  h.resource(`https://video.bsky.app/watch/${did}/${cid}/720p/video.m3u8?session_id=abc`);
+  h.resource(`https://video.bsky.app/watch/${did}/${cid}/subtitles/en.m3u8`);
+  h.resource(`https://video.cdn.bsky.app/hls/did:plc:4llrhdclvdlmmynkwsmg5tdc/${cid}/playlist.m3u8`);
+  assert.deepEqual(plain(h.api.hints(p.video)), [{
+    url: `https://video.cdn.bsky.app/hls/did:plc:4llrhdclvdlmmynkwsmg5tdc/${cid}/playlist.m3u8`,
+    kind: 'manifest',
+    mime: '',
+  }]);
+  const q = h.player(), cid2 = 'bafkreisecondvideo';
+  q.video.poster = `https://video.bsky.app/watch/${did}/${cid2}/thumbnail.jpg`;
+  await new h.Response(`https://video.bsky.app/watch/${did}/${cid2}/playlist.m3u8`, '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=964000\n360p/video.m3u8', 'application/vnd.apple.mpegurl').text();
+  await new h.Response(`https://video.bsky.app/watch/${did}/${cid2}/360p/video.m3u8`, '#EXTM3U\nvideo0.ts\n#EXT-X-ENDLIST', 'application/vnd.apple.mpegurl').text();
+  assert.deepEqual(plain(h.api.hints(q.video)), [{
+    url: `https://video.bsky.app/watch/${did}/${cid2}/playlist.m3u8`,
+    kind: 'manifest',
+    mime: 'application/vnd.apple.mpegurl',
+  }]);
+});
 test('missing audio bindings and identical transferred initialization buffers stay ambiguous', async () => {
   const h = page(), p = h.player();
   const buffer = await h.append(p.media, 'https://cdn.example/one.mp4', 'video/mp4');

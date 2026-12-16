@@ -111,6 +111,15 @@
         const post = /^\/(?:[^/]+\/status|i\/web\/status|statuses)\/(\d+)(?:\/video\/(\d+))?\/?$/.exec(u.pathname);
         if (post) return `https://x.com/i/status/${post[1]}${post[2] ? `/video/${post[2]}` : ''}`;
       }
+      if (h === 'bsky.app' || h === 'www.bsky.app') {
+        const post = /^\/profile\/([^/]+)\/post\/([A-Za-z0-9_-]+)(?:\/(?:liked-by|reposted-by|quotes))?\/?$/i.exec(u.pathname);
+        if (post) {
+          const actor = decodeURIComponent(post[1]);
+          if (/^(?:did:[a-z]+:[A-Za-z0-9._:%-]+|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)$/i.test(actor)) {
+            return `https://bsky.app/profile/${actor}/post/${post[2]}`;
+          }
+        }
+      }
       if (/(^|\.)instagram\.com$/.test(h)) {
         // A story URL needs its numeric item ID; the account/highlight URL is
         // a collection and must never download an arbitrary story from it.
@@ -168,13 +177,22 @@
     }
     return mediaLink(location.href) ? document.title.replace(/\s*:\s*r\/[^\s]+\s*$/i, '').trim().slice(0, 1024) : '';
   }
+  function blueskyPostItem(node) {
+    const id = node?.getAttribute?.('data-testid');
+    return Boolean(id && (id.startsWith('feedItem-by-') || id.startsWith('postThreadItem-by-')));
+  }
   function target(video) {
-    let url = video.currentSrc || video.src || '', pageUrl = '', ambiguous = false;
+    let url = video.currentSrc || video.src || '', pageUrl = '', ambiguous = false, blueskyBoundary = false;
     const instagram = /(^|\.)instagram\.com$/.test(location.hostname);
     const twitter = /(^|\.)(x|twitter)\.com$/.test(location.hostname);
     const reddit = /(^|\.)reddit\.com$/.test(location.hostname);
+    const bluesky = location.hostname === 'bsky.app' || location.hostname === 'www.bsky.app';
+    // Bluesky GIFs are direct MP4/WebM files on gifs.bsky.app; yt-dlp's post
+    // extractor falls back to a .gif image for external GIF embeds, so keep
+    // direct non-HLS media on the direct download path.
+    const blueskyDirect = bluesky && /^https?:\/\//i.test(url) && !/\.m3u8(?:[?#]|$)/i.test(url);
     // Feed links must belong to this player. Never use the first link on a page.
-    for (let scope = parent(video), depth = 0; scope && depth < 32; depth++, scope = parent(scope)) {
+    for (let scope = parent(video), depth = 0; !blueskyDirect && scope && depth < 32; depth++, scope = parent(scope)) {
       if (scope === document.body || scope === document.documentElement) break;
       const players = scope.querySelectorAll('video');
       if (players.length > 1) { ambiguous = true; break; }
@@ -193,6 +211,7 @@
         if (instagram && !new URL(link).hostname.endsWith('instagram.com')) continue;
         if (twitter && new URL(link).hostname !== 'x.com') continue;
         if (reddit && new URL(link).hostname !== 'www.reddit.com') continue;
+        if (bluesky && new URL(link).hostname !== 'bsky.app') continue;
         // Instagram puts both /p/<code>/ timestamps and /reels/<code>/ player
         // links on the same card. They identify one video, not two candidates.
         const path = new URL(link).pathname.split('/');
@@ -204,10 +223,19 @@
       // An article is a post boundary. Don't inherit links from a neighboring
       // post merely because this card has no permalink of its own.
       if ((instagram || twitter || reddit) && scope.matches('article,shreddit-post')) break;
+      if (bluesky && blueskyPostItem(scope)) {
+        // The focused thread item has no role="link" and omits a timestamp anchor
+        // (and engagement links when counts are zero); its route is location.href.
+        if (scope.getAttribute('data-testid')?.startsWith('postThreadItem-by-') && scope.getAttribute('role') !== 'link') {
+          pageUrl = mediaLink(location.href) || '';
+        }
+        blueskyBoundary = true;
+        break;
+      }
     }
     const visible = [...videos].filter(playable);
-    if (!pageUrl && !ambiguous && visible.length === 1 && visible[0] === video) {
-      pageUrl = mediaLink(location.href) || (!instagram && !twitter && !reddit && /^https?:$/.test(location.protocol) ? location.href : '');
+    if (!blueskyDirect && !blueskyBoundary && !pageUrl && !ambiguous && visible.length === 1 && visible[0] === video) {
+      pageUrl = mediaLink(location.href) || (!instagram && !twitter && !reddit && !bluesky && /^https?:$/.test(location.protocol) ? location.href : '');
     }
     // A YouTube media URL may contain video only; always resolve its watch URL.
     const youtube = /(^|\.)(youtube\.com|youtu\.be)$/.test(location.hostname);
@@ -222,7 +250,7 @@
     // main player starts streaming. Their dominant player still owns the route,
     // including when its controls contain links to recommended videos.
     const watchRoute = watchPageLink(new URL(location.href));
-    if (route && (!pageUrl || storyRoute || watchRoute)) {
+    if (route && (!pageUrl || storyRoute || watchRoute) && !(bluesky && (blueskyDirect || blueskyBoundary || ambiguous))) {
       const area = (v) => { const r = rectFor(v); return r ? (r.right - r.left) * (r.bottom - r.top) : 0; };
       let candidates = visible;
       if (watchRoute) {

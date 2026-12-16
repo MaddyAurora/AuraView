@@ -489,3 +489,18 @@ test('directional tab closing keeps the clicked split group, retires every remov
     assert.deepEqual(h.calls, []);
   } finally { h.dispose(); }
 });
+
+test('toolbar zoom shortcuts forward zoom-in, zoom-out, and zoom-reset to the active browser view', async () => {
+  const h = await harness();
+  try {
+    h.calls.length = 0;
+    h.key('+', { ctrlKey: true, shiftKey: true });
+    assert.deepEqual(h.calls.at(-1), { command: 'browser_page_action', args: { tabId: 'tab-1', pane: 'primary', action: 'zoom-in' } });
+    h.key('=', { ctrlKey: true });
+    assert.deepEqual(h.calls.at(-1), { command: 'browser_page_action', args: { tabId: 'tab-1', pane: 'primary', action: 'zoom-in' } });
+    h.key('-', { ctrlKey: true });
+    assert.deepEqual(h.calls.at(-1), { command: 'browser_page_action', args: { tabId: 'tab-1', pane: 'primary', action: 'zoom-out' } });
+    h.key('0', { ctrlKey: true });
+    assert.deepEqual(h.calls.at(-1), { command: 'browser_page_action', args: { tabId: 'tab-1', pane: 'primary', action: 'zoom-reset' } });
+  } finally { h.dispose(); }
+});

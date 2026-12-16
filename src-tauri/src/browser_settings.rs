@@ -518,7 +518,7 @@ pub async fn toggle_browser_settings(
         .map_err(|e| e.to_string())?
         .to_logical::<f64>(scale);
     let width = 350_f64.min(size.width);
-    let height = 610_f64.min(size.height);
+    let height = 655_f64.min(size.height);
     let x = origin.x + (anchor.x + anchor.width - width).clamp(0.0, (size.width - width).max(0.0));
     let y = origin.y + (anchor.y + anchor.height + 4.0).clamp(0.0, (size.height - height).max(0.0));
     *ANCHOR.lock().unwrap() = Some(anchor);

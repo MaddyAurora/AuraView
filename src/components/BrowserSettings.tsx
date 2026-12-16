@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Check, Clock, Cookie, Eraser, LoaderCircle, LogOut, Palette, Settings, ShieldCheck, X } from 'lucide-react';
+import { Check, Clock, Cookie, Eraser, LoaderCircle, LogOut, Minus, Palette, Plus, Settings, ShieldCheck, X, ZoomIn } from 'lucide-react';
 import { readTheme, saveTheme, themes, ThemeId } from '../lib/theme';
 
 interface SettingsData { keepHistory: boolean; adblockEnabled: boolean }
+interface ZoomData { zoom: number; percent: number }
+type ZoomAction = 'in' | 'out' | 'reset';
 type Cleanup = 'history' | 'cookies' | 'sessions';
 const actions: { id: Cleanup; label: string; description: string; icon: typeof Clock }[] = [
   { id: 'history', label: 'Clear browser history', description: 'Visited URLs and download records. Keeps logins, cookies and downloaded files.', icon: Eraser },
@@ -32,20 +34,42 @@ export function BrowserSettingsButton() {
 
 export function BrowserSettingsWindow() {
   const [settings, setSettings] = useState<SettingsData>();
+  const [zoomPercent, setZoomPercent] = useState(100);
+  const [zooming, setZooming] = useState(false);
   const [theme, setTheme] = useState<ThemeId>(readTheme);
   const [busy, setBusy] = useState<Cleanup | 'toggle' | 'adblock' | null>(null);
   const [done, setDone] = useState<Partial<Record<Cleanup, boolean>>>({});
   const [error, setError] = useState('');
   const timers = useRef<Partial<Record<Cleanup, ReturnType<typeof setTimeout>>>>({});
   const locked = useRef(false);
+  const zoomLocked = useRef(false);
   useEffect(() => {
     let disposed = false;
-    const load = () => { setTheme(readTheme()); return invoke<SettingsData>('get_browser_settings').then((value) => { if (!disposed) setSettings(value); }).catch((e) => { if (!disposed) setError(String(e)); }); };
+    let stopZoom: (() => void) | undefined;
+    const load = () => {
+      setTheme(readTheme());
+      void invoke<ZoomData>('get_browser_zoom').then((value) => {
+        if (!disposed && value && typeof value.percent === 'number') setZoomPercent(value.percent);
+      }).catch(() => {});
+      return invoke<SettingsData>('get_browser_settings').then((value) => { if (!disposed) setSettings(value); }).catch((e) => { if (!disposed) setError(String(e)); });
+    };
     void load();
+    void listen<ZoomData>('browser-zoom-changed', (event) => {
+      if (!disposed && event.payload && typeof event.payload.percent === 'number') setZoomPercent(event.payload.percent);
+    }).then((stop) => { if (disposed) stop(); else stopZoom = stop; }).catch(() => {});
     window.addEventListener('focus', load);
-    return () => { disposed = true; window.removeEventListener('focus', load); Object.values(timers.current).forEach(clearTimeout); };
+    return () => { disposed = true; stopZoom?.(); window.removeEventListener('focus', load); Object.values(timers.current).forEach(clearTimeout); };
   }, []);
   const close = () => { void invoke('close_browser_settings').catch(console.error); };
+  const adjustZoom = async (action: ZoomAction) => {
+    if (zoomLocked.current) return;
+    zoomLocked.current = true; setZooming(true); setError('');
+    try {
+      const next = await invoke<ZoomData>('set_browser_zoom', { action });
+      if (next && typeof next.percent === 'number') setZoomPercent(next.percent);
+    } catch (e) { setError(String(e)); }
+    finally { zoomLocked.current = false; setZooming(false); }
+  };
   const run = async (action: Cleanup) => {
     if (locked.current) return;
     locked.current = true; setBusy(action); setError('');
@@ -73,6 +97,27 @@ export function BrowserSettingsWindow() {
   };
   return <section role="dialog" aria-label="Browser settings" className="h-screen overflow-auto rounded-md border border-[var(--av-374151)] bg-[var(--av-111923)] p-2 text-gray-200 text-xs" onKeyDown={(event) => { if (event.key === 'Escape') close(); }}>
     <header className="flex items-center justify-between px-2 pb-1"><span className="font-semibold">Settings</span><button onClick={close} title="Close settings" className="p-1 rounded hover:bg-white/10"><X className="w-3.5 h-3.5" /></button></header>
+    <div className="flex items-center gap-3 w-full px-2.5 py-2 rounded">
+      <ZoomIn className="w-4 h-4 shrink-0 text-cyan-400" />
+      <span>Zoom</span>
+      <div className="ml-auto flex items-center gap-1" role="group" aria-label="Zoom controls">
+        <button type="button" aria-label="Zoom out" title="Zoom out (Ctrl+-)" disabled={zooming || zoomPercent <= 25}
+          onClick={() => { void adjustZoom('out'); }}
+          className="flex h-6 w-6 items-center justify-center rounded border border-[var(--av-293545)] bg-[var(--av-0f141b)] text-gray-300 hover:bg-white/10 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed">
+          <Minus className="w-3 h-3" />
+        </button>
+        <button type="button" aria-label="Reset zoom" title="Reset zoom (Ctrl+0)" disabled={zooming || zoomPercent === 100}
+          onClick={() => { void adjustZoom('reset'); }}
+          className={`min-w-[46px] h-6 px-1.5 rounded border border-[var(--av-293545)] bg-[var(--av-0f141b)] text-[11px] font-medium tabular-nums transition-colors ${zoomPercent === 100 ? 'text-gray-300 disabled:opacity-75' : 'text-cyan-300 hover:bg-white/10'} disabled:cursor-default`}>
+          {`${zoomPercent}%`}
+        </button>
+        <button type="button" aria-label="Zoom in" title="Zoom in (Ctrl++)" disabled={zooming || zoomPercent >= 500}
+          onClick={() => { void adjustZoom('in'); }}
+          className="flex h-6 w-6 items-center justify-center rounded border border-[var(--av-293545)] bg-[var(--av-0f141b)] text-gray-300 hover:bg-white/10 hover:text-white disabled:opacity-35 disabled:cursor-not-allowed">
+          <Plus className="w-3 h-3" />
+        </button>
+      </div>
+    </div>
     <button onClick={() => { void invoke('open_browser_history').catch((e) => setError(String(e))); }} className="flex items-center gap-3 w-full p-2.5 rounded hover:bg-white/5 text-left"><Clock className="w-4 h-4 text-cyan-400" /><span>History</span><span className="ml-auto text-gray-500">View visited pages</span></button>
     <div className="my-1 border-t border-[var(--av-293545)]" />
     {actions.map(({ id, label, description, icon: Icon }) => <button key={id} disabled={!!busy} onClick={() => { void run(id); }}

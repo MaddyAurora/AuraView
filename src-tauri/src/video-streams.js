@@ -97,8 +97,16 @@
     }).observe({ type: 'resource', buffered: true });
   } catch { /* timing API unavailable */ }
   function family(value) {
-    return /\/(?:amplify_video(?:_thumb)?|ext_tw_video(?:_thumb)?)\/(\d+)(?:\/|$)/.exec(value || '')?.[1]
+    const x = /\/(?:amplify_video(?:_thumb)?|ext_tw_video(?:_thumb)?)\/(\d+)(?:\/|$)/.exec(value || '')?.[1]
       || /\/tweet_video(?:_thumb)?\/([^/.?]+)/.exec(value || '')?.[1];
+    if (x) return x;
+    try {
+      const u = new URL(value || '');
+      if ((u.hostname === 'video.bsky.app' || u.hostname === 'video.cdn.bsky.app') && /^https?:$/.test(u.protocol)) {
+        const bsky = /^\/(?:watch|hls)\/([^/]+)\/([^/]+)(?:\/|$)/.exec(u.pathname);
+        if (bsky) return `bsky:${decodeURIComponent(bsky[1])}/${bsky[2]}`;
+      }
+    } catch { /* not an absolute media URL */ }
   }
   function reaches(record, url, seen = new Set()) {
     if (seen.has(record.url) || seen.size >= 64) return false; seen.add(record.url);
@@ -130,14 +138,19 @@
         kind: /^audio\//i.test(binding.mime) ? 'audio' : /mp4a|opus|vorbis/i.test(binding.mime) ? 'combined' : 'video', mime: binding.mime }));
       if (files.every(file => file.url) && files.some(file => file.kind !== 'audio')) return files.slice(0, 4);
     }
-    // X's poster and HLS resources share a stable media ID, even for promoted
-    // posts and timelines whose blob URL does not reveal the source.
+    // X and Bluesky poster and HLS resources share a stable media ID, even when
+    // transmuxed HLS playback or timelines hide the source behind a blob URL.
     const identity = family(video.poster);
     if (identity && !boundOnly) {
       const matching = [...resources.values()].filter(record => family(record.url) === identity);
       const masters = matching.filter(record => record.kind === 'manifest' && record.master);
       const manifests = matching.filter(record => record.kind === 'manifest');
-      const record = masters.length === 1 ? masters[0] : manifests.length === 1 ? manifests[0] : undefined;
+      const playlists = identity.startsWith('bsky:')
+        ? manifests.filter(record => /\/playlist\.m3u8(?:[?#]|$)/i.test(record.url))
+        : [];
+      const record = masters.length === 1 ? masters[0]
+        : playlists.length === 1 ? playlists[0]
+        : manifests.length === 1 ? manifests[0] : undefined;
       if (record) return [{ url: record.url, kind: 'manifest', mime: record.mime }];
       const files = matching.filter(record => fileUrl(record));
       if (files.length === 1) return [{ url: files[0].url, kind: 'combined', mime: files[0].mime }];

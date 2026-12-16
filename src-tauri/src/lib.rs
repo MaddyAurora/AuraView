@@ -26,6 +26,7 @@ mod bookmark_transfer;
 mod ai_dock;
 mod browser_history;
 mod browser_settings;
+mod browser_zoom;
 mod adblock;
 mod adblock_sites;
 
@@ -1075,6 +1076,11 @@ async fn configure_browser_views(app: AppHandle, primary: BrowserBounds, seconda
             let _ = webview.hide();
         }
     }
+    let first_slot = if reversed.unwrap_or(false) { "secondary" } else { "primary" };
+    let primary_label = layout.iter().find(|(_, _, slot)| *slot == first_slot).or_else(|| layout.first())
+        .and_then(|(view, _, _)| view.key().ok().and_then(|(owner, pane)| browser_label(&owner, pane).ok()));
+    let visible_labels: Vec<String> = labels.iter().cloned().collect();
+    browser_zoom::note_active_layout(&visible_labels, primary_label);
     for (view, bounds, slot) in layout {
         let (owner, pane) = view.key()?;
         let url = if slot == "primary" { &primary_url } else { &right_url };
@@ -1214,6 +1220,7 @@ fn create_browser_view(app: &AppHandle, tab_id: &str, pane: &'static str, bounds
     let adblock_token = image_download::token();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(initial_browser_url(&initial_url)))
         .focused(focused)
+        .zoom_hotkeys_enabled(true)
         .initialization_script_for_all_frames(adblock::script(&adblock_token))
         .initialization_script_for_all_frames(image_download::script(&image_token))
         .initialization_script_for_all_frames(video_download::script(&video_token))
@@ -1306,6 +1313,7 @@ fn create_browser_view(app: &AppHandle, tab_id: &str, pane: &'static str, bounds
     install_location_events(app, &child, tab_id, pane).map_err(|error| error.to_string())?;
     fullscreen::install(app, &child, BrowserViewRef { tab_id: tab_id.to_string(), pane: pane.to_string() })
         .map_err(|error| error.to_string())?;
+    browser_zoom::install(app, &child).map_err(|error| error.to_string())?;
     shortcuts::install(app, &child, Some(BrowserViewRef { tab_id: tab_id.to_string(), pane: pane.to_string() }))
         .map_err(|error| error.to_string())?;
     let _ = child.with_webview(|platform| {
@@ -1397,7 +1405,8 @@ pub fn run() {
             browser_settings::get_browser_settings, browser_settings::set_keep_history, browser_settings::clear_browser_data,
             browser_settings::set_adblock_enabled,
             browser_settings::open_browser_history, browser_settings::list_browser_history, browser_settings::open_history_url,
-            browser_settings::browser_settings_ready
+            browser_settings::browser_settings_ready,
+            browser_zoom::get_browser_zoom, browser_zoom::set_browser_zoom
         ])
         .run(tauri::generate_context!())
         .expect("error while running AuraView application");
