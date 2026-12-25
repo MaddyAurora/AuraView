@@ -1,8 +1,8 @@
 {
   "ytDlp": {
-    "version": "2026.10.21",
-    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.21/yt-dlp.exe",
-    "sha256": "33121d192d706e62f684a06f80918e3f3a8ba52ac3a65213b6951c39c7d9f555"
+    "version": "2026.12.12",
+    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
+    "sha256": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"
   },
   "deno": {
     "version": "2.9.8",
@@ -10,8 +10,8 @@
     "sha256": "cba84b26e0df5ae7f74fc66b86a95b866872a86292ebd84fa1e959927edd93bf"
   },
   "ffmpeg": {
-    "version": "N-130073-g2a475454f8",
-    "url": "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-12-16-07-14/ffmpeg-N-130073-g2a475454f8-win64-gpl-shared.zip",
-    "sha256": "ac884c7eaa991ca95cea09adec7365906dc1bd5e9be4de3b5d3e991e6fd5130c"
+    "version": "N-129398-gbfce5ca571",
+    "url": "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/autobuild-2026-11-29-21-54/ffmpeg-N-129398-gbfce5ca571-win64-gpl-shared.zip",
+    "sha256": "d04429f088fda91fcd5f21753425e26f100a6a10f13d025dc6c0eee8f8b16e1b"
   }
 }

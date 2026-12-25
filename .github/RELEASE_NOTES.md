@@ -1,10 +1,9 @@
-## AuraView v0.4.1
+## AuraView v0.4.2
 
-- Fix Reddit video downloads for newer Shreddit players (`shreddit-player-2`, `shreddit-player-static-hlsjs`, shadow `<source>` tags, `packaged-media-json`, comment videos, and single-stream `v.redd.it` pages).
-- Add a Go/Enter button inside the right side of the address bar when pasting or editing a link.
-- Add confirmation prompts before clearing browser history, cookies, or login sessions in Settings.
-- Switch the Local Hub toolbar button to an icon-only button matching the adjacent toolbar controls.
-- Fix the bottom border strip artifact when entering video fullscreen from a maximized window on Windows.
+- Add a document-start YouTube ad-schedule filter synced with the ad blocker so direct YouTube links, reloads, and new tabs strip embedded player ad schedules before playback starts.
+- Prevent in-page redirects and URL changes from canceling explicit address-bar or initial tab navigations.
+- Add lock-tracked temporary download directories with automatic startup cleanup so abandoned folders and session cookies left behind by crashes or forced closes are removed safely.
+- Update bundled `yt-dlp` to `2026.12.12`, pin FFmpeg to a stable month-end build (`N-129398-gbfce5ca571`), and refresh frontend and Rust dependencies.
 
 ### Windows installers
 Choose the **EXE setup** or **MSI installer** below for Windows x64. Both bundle the configured video download tools and ad-blocking resources.

@@ -12,8 +12,9 @@ checks the installed files on subsequent builds. Binaries are excluded from Git.
 - FFmpeg shared GPL build: https://github.com/yt-dlp/FFmpeg-Builds
   (GPLv3+, accompanying FFmpeg-LICENSE.txt).
   Corresponding source and build scripts:
-  https://github.com/FFmpeg/FFmpeg/tree/2668cb6e31 and
-  https://github.com/yt-dlp/FFmpeg-Builds/releases/tag/autobuild-2026-10-22-18-33.
+  https://github.com/FFmpeg/FFmpeg/tree/bfce5ca571 and
+  https://github.com/yt-dlp/FFmpeg-Builds/releases/tag/autobuild-2026-11-29-21-54.
+  Pin a month-end build: daily builds are deleted after about two weeks.
 
 These tools run locally. Session cookies are kept only in a temporary job folder
 and removed when that job finishes, fails, or is cancelled. They are never sent

@@ -379,18 +379,54 @@ fn start(app: AppHandle, view: tauri::Webview, request: Request, source: String)
 
 // All intermediates (including session cookies) live in a fresh private job directory.
 // Only the completed media file is published to Downloads. Drop cleans every exit path.
-struct WorkDir(PathBuf);
+// The held lock marks the folder as in use, so startup cleanup (including that of a
+// second AuraView process) only removes folders whose download is gone.
+const WORK_LOCK: &str = ".active";
+struct WorkDir(PathBuf, Option<File>);
 impl WorkDir {
     fn new(root: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
         let path = root.join(format!("video-{}", crate::image_download::token()));
         std::fs::create_dir(&path).map_err(|e| e.to_string())?;
-        Ok(Self(path))
+        let mut work = Self(path, None);
+        let lock = File::create(work.0.join(WORK_LOCK)).map_err(|e| e.to_string())?;
+        lock.try_lock().map_err(|e| e.to_string())?;
+        work.1 = Some(lock);
+        Ok(work)
     }
 }
 impl Drop for WorkDir {
     fn drop(&mut self) {
+        // Windows cannot remove the folder while the lock file is still open.
+        drop(self.1.take());
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A crash or forced close skips Drop and leaves session cookies on disk.
+pub fn clean_abandoned(app: &AppHandle) {
+    let Ok(cache) = app.path().app_cache_dir() else { return };
+    std::thread::spawn(move || remove_abandoned(&cache.join("video-downloads"), std::time::SystemTime::now()));
+}
+fn remove_abandoned(root: &Path, now: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("video-")
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let abandoned = match OpenOptions::new().read(true).write(true).open(entry.path().join(WORK_LOCK)) {
+            Ok(lock) => lock.try_lock().is_ok(),
+            // Versions before the lock existed may still be running; leave them a day.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => entry
+                .metadata()
+                .and_then(|data| data.modified())
+                .is_ok_and(|time| now.duration_since(time).is_ok_and(|age| age.as_secs() > 24 * 60 * 60)),
+            Err(_) => false,
+        };
+        if abandoned {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -2493,5 +2529,32 @@ mod tests {
         std::fs::write(path.join("cookies.txt"), "private").unwrap();
         drop(work);
         assert!(!path.exists());
+    }
+    #[test]
+    fn startup_cleanup_removes_only_abandoned_download_folders() {
+        let root = WorkDir::new(&std::env::temp_dir()).unwrap();
+        let running = WorkDir::new(&root.0).unwrap();
+        std::fs::write(running.0.join("session.txt"), "private").unwrap();
+        let mut crashed = WorkDir::new(&root.0).unwrap();
+        let crashed_path = crashed.0.clone();
+        std::fs::write(crashed_path.join("session.txt"), "private").unwrap();
+        // Process exit releases the lock without running Drop.
+        drop(crashed.1.take());
+        std::mem::forget(crashed);
+        let older_version = root.0.join("video-older");
+        let unrelated = root.0.join("other");
+        for path in [&older_version, &unrelated] {
+            std::fs::create_dir(path).unwrap();
+            std::fs::write(path.join("session.txt"), "private").unwrap();
+        }
+        let now = std::time::SystemTime::now();
+        remove_abandoned(&root.0, now);
+        assert!(!crashed_path.exists(), "cookies left by a crash must be removed");
+        assert!(running.0.join("session.txt").exists(), "a running download must be kept");
+        assert!(older_version.exists(), "a recent folder without a lock may still be in use");
+        remove_abandoned(&root.0, now + std::time::Duration::from_secs(2 * 24 * 60 * 60));
+        assert!(!older_version.exists());
+        assert!(running.0.join("session.txt").exists());
+        assert!(unrelated.exists());
     }
 }

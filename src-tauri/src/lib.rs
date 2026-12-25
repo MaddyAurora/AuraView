@@ -34,12 +34,15 @@ struct BrowserState {
     last_requested_url: String,
     offline_retry_target: Option<Url>,
     generation: u64,
+    // Counts only navigations AuraView was asked for. Page redirects and in-page
+    // address changes advance `generation` and must not cancel an entered link.
+    request: u64,
     visible: bool,
 }
 
 impl BrowserState {
     const fn new(visible: bool) -> Self {
-        Self { last_requested_url: String::new(), offline_retry_target: None, generation: 0, visible }
+        Self { last_requested_url: String::new(), offline_retry_target: None, generation: 0, request: 0, visible }
     }
 }
 
@@ -823,6 +826,7 @@ fn begin_navigation(app: &AppHandle, tab_id: &str, pane: &'static str, url: &Url
         let state = browser_state(tab_id, pane);
         let mut state = state.lock().unwrap();
         state.generation += 1;
+        state.request += 1;
         state.last_requested_url = url.to_string();
         state.offline_retry_target = retry_target(&destination, url.as_str());
     }
@@ -838,10 +842,10 @@ async fn navigate_browser_view(app: AppHandle, url: String, pane: Option<String>
     let parsed = Url::parse(&url).map_err(|error| error.to_string())?;
     let webview = app.get_webview(&label).ok_or("Browser pane is not ready")?;
     let destination = begin_navigation(&app, tab_id, pane, &parsed);
-    let generation = browser_state(tab_id, pane).lock().unwrap().generation;
+    let request = browser_state(tab_id, pane).lock().unwrap().request;
     adblock_sites::prepare_navigation(&webview, destination.as_str()).await;
     // Preparing the network policy must not let an older click replace a newer one.
-    if browser_state(tab_id, pane).lock().unwrap().generation != generation { return Ok(()); }
+    if browser_state(tab_id, pane).lock().unwrap().request != request { return Ok(()); }
     // A late command for a background tab must not bring its webview forward.
     if browser_state(tab_id, pane).lock().unwrap().visible {
         let _ = webview.set_focus();
@@ -1333,10 +1337,10 @@ fn create_browser_view(app: &AppHandle, tab_id: &str, pane: &'static str, bounds
     if initial_url.as_str() != "about:blank" {
         let view = child.clone();
         let state = browser_state(tab_id, pane);
-        let generation = state.lock().unwrap().generation;
+        let request = state.lock().unwrap().request;
         tauri::async_runtime::spawn(async move {
             adblock_sites::prepare_navigation(&view, initial_url.as_str()).await;
-            if state.lock().unwrap().generation == generation {
+            if state.lock().unwrap().request == request {
                 let _ = view.navigate(initial_url);
             }
         });
@@ -1375,6 +1379,7 @@ pub fn run() {
         })
         .setup(|app| {
             fullscreen::initialize(app.handle())?;
+            video_download::clean_abandoned(app.handle());
             browser_settings::initialize(app.handle()).map_err(std::io::Error::other)?;
             adblock::initialize(app.handle()).map_err(std::io::Error::other)?;
             if let Some(main) = app.get_webview("main") { browser_settings::attach(&main).map_err(std::io::Error::other)?; }
@@ -1438,6 +1443,7 @@ mod tests {
             assert_eq!(status.can_go_forward, Some(forward));
             assert_eq!(state.last_requested_url, url);
             assert_eq!(state.generation, previous_generation + 1);
+            assert_eq!(state.request, 0, "page activity must not cancel an entered link");
             let json = serde_json::to_value(status).unwrap();
             assert_eq!(json["tabId"], "youtube");
             assert_eq!(json["pane"], "secondary");

@@ -80,3 +80,17 @@ test('disabling during a pending scan can be re-enabled, including the fallback 
     assert.equal(h.sheets.length, 1);
   }
 });
+
+test('an entered YouTube link loses its embedded ad schedule before the player reads it', () => {
+  const source = readFileSync(new URL('../src-tauri/src/youtube-ads.js', import.meta.url), 'utf8');
+  const load = (hostname) => {
+    const page = { location: { hostname } };
+    page.window = page;
+    runInNewContext(source + ';var ytInitialPlayerResponse = {"adPlacements":[1],"playerAds":[1],"adSlots":[1],"adBreakHeartbeatParams":"x","videoDetails":{"videoId":"a"},"streamingData":{"formats":[1]}};', page);
+    return JSON.parse(JSON.stringify(page.ytInitialPlayerResponse));
+  };
+  for (const host of ['www.youtube.com', 'm.youtube.com', 'www.youtube-nocookie.com']) {
+    assert.deepEqual(load(host), { videoDetails: { videoId: 'a' }, streamingData: { formats: [1] } });
+  }
+  for (const host of ['youtube.com.evil.example', 'example.com']) assert.ok(load(host).adPlacements);
+});

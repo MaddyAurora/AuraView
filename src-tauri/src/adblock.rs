@@ -24,6 +24,9 @@ static UPDATING: AtomicBool = AtomicBool::new(false);
 static LAST_ATTEMPT: AtomicU64 = AtomicU64::new(0);
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
 static CACHE: OnceLock<PathBuf> = OnceLock::new();
+// Document-start script IDs by webview label, so turning protection off removes them.
+#[cfg(windows)]
+static PAGE_SCRIPTS: Mutex<std::collections::BTreeMap<String, String>> = Mutex::new(std::collections::BTreeMap::new());
 
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
@@ -160,8 +163,11 @@ pub fn notify_views(app: &AppHandle) {
             continue;
         }
         #[cfg(windows)]
-        let _ = view.with_webview(|platform| unsafe {
+        let _ = view.with_webview(move |platform| unsafe {
             if let Ok(core) = platform.controller().CoreWebView2() {
+                if let Err(error) = native::sync_page_script(&core, label) {
+                    eprintln!("Unable to update page ad filtering: {error}");
+                }
                 let _ = core.PostWebMessageAsJson(&windows_core::HSTRING::from(
                     r#"{"kind":"auraview-adblock-refresh"}"#,
                 ));
@@ -404,14 +410,42 @@ mod native {
         }
         Ok(())
     }
+    /// Registers or removes the document-start filter to match the current setting.
+    pub(super) unsafe fn sync_page_script(core: &ICoreWebView2, label: String) -> windows_core::Result<()> {
+        let scripts = || PAGE_SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = scripts().remove(&label);
+        if let Some(id) = existing {
+            core.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id))?;
+        }
+        if !enabled() {
+            return Ok(());
+        }
+        let owner = core.clone();
+        core.AddScriptToExecuteOnDocumentCreated(
+            &HSTRING::from(include_str!("youtube-ads.js")),
+            &webview2_com::AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+                move |result, id| {
+                    result?;
+                    // The setting may have changed while registration was pending.
+                    let stale = if enabled() { scripts().insert(label, id) } else { Some(id) };
+                    if let Some(id) = stale {
+                        owner.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(id))?;
+                    }
+                    Ok(())
+                },
+            )),
+        )
+    }
     pub fn install(view: &tauri::Webview, secret: String) -> Result<(), String> {
         let target = view.clone();
+        let label = view.label().to_string();
         view.with_webview(move |platform| unsafe {
             let result = (|| -> windows_core::Result<()> {
                 let core = platform.controller().CoreWebView2()?;
                 let environment = core.cast::<ICoreWebView2_2>()?.Environment()?;
                 let top = Rc::new(RefCell::new(String::new()));
                 crate::adblock_sites::install(&core, target, top.clone())?;
+                sync_page_script(&core, label)?;
                 let navigation = top.clone();
                 let mut token = 0;
                 core.add_NavigationStarting(
